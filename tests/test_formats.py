@@ -11,7 +11,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lyrics_sync import FORMATS, CaptionStyle, get_format, parse_safe_area, safe_area_style  # noqa: E402
+from lyrics_sync import (  # noqa: E402
+    FORMATS,
+    CaptionStyle,
+    get_format,
+    parse_safe_area,
+    safe_area_style,
+)
 
 try:
     from fastapi.testclient import TestClient

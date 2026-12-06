@@ -20,6 +20,7 @@
       <button class="tab-btn active" data-tab="studio" role="tab">Studio</button>
       <button class="tab-btn" data-tab="snippets" role="tab">Snippets</button>
       <button class="tab-btn" data-tab="stitch" role="tab">Stitch</button>
+      <button class="tab-btn" data-tab="edit" role="tab">Edit</button>
     </nav>
     <div class="song-bar" id="studioSongBar">
       <div class="fmt-switch" id="formatSwitch" role="group" aria-label="Output format"></div>
@@ -496,6 +497,100 @@
     </aside>
   </main>
 
+  <!-- Edit: quick edits of screen recordings (trim, 9:16 crop, sound) -->
+  <main class="studio-layout snippet-layout edit-layout" id="editLayout" data-tab-layout="edit" hidden>
+    <section class="stage-pane">
+      <div class="video-container snip-stage" id="editStage">
+        <div class="edit-video-wrap" id="editVideoWrap">
+          <video id="editVideo" controls playsinline preload="metadata"></video>
+          <div id="editCrop" class="edit-crop" title="Drag to move the 9:16 crop"></div>
+        </div>
+        <div id="editNoVideo" class="placeholder-msg" hidden></div>
+      </div>
+      <div class="lines-meta" id="editInfo">Pick a recording on the right.</div>
+
+      <div class="lines-card">
+        <div class="lines-card-header"><h3>Trim</h3><span class="lines-meta" id="editLength"></span></div>
+        <div class="edit-trim">
+          <label>In <input type="number" id="editStart" class="text-input" min="0" step="0.05" value="0"></label>
+          <button id="btnSetIn" class="btn-tiny" type="button">In = now</button>
+          <label>Out <input type="number" id="editEnd" class="text-input" min="0" step="0.05" value="0"></label>
+          <button id="btnSetOut" class="btn-tiny" type="button">Out = now</button>
+          <button id="btnPlayRange" class="btn-tiny" type="button">&#9654; Play range</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="control-panel">
+      <div class="panel-section">
+        <div class="section-title"><span>Recording</span></div>
+        <div class="stitch-folder-row">
+          <select id="editSource" class="full-select"><option value="">Loading...</option></select>
+          <button id="btnEditRefresh" class="btn-secondary" type="button">Refresh</button>
+        </div>
+        <p class="fx-note" id="editSourceNote"></p>
+        <button id="btnEditProxy" class="btn-secondary" type="button" hidden>Prepare preview (this format can't play in the browser)</button>
+      </div>
+
+      <div class="panel-section">
+        <div class="section-title"><span>Result (9:16)</span></div>
+        <div class="edit-result" id="editResultBox">
+          <img id="editResult" alt="" hidden>
+          <div id="editOverlay" class="reels-overlay" hidden></div>
+        </div>
+        <div class="edit-toggles">
+          <label><input type="checkbox" id="editReels"> Reels overlay</label>
+          <label><input type="checkbox" id="editSafe" checked> Safe box</label>
+        </div>
+        <div class="control-group">
+          <label for="editZoom">Zoom (<span id="editZoomVal">1.0</span>x)</label>
+          <input type="range" id="editZoom" min="1" max="4" step="0.05" value="1">
+        </div>
+        <div class="stitch-folder-row">
+          <button id="btnEditCenter" class="btn-secondary" type="button">Centre</button>
+          <button id="btnEditShot" class="btn-secondary" type="button">Preview this frame</button>
+        </div>
+        <p class="fx-note" id="editCropNote"></p>
+      </div>
+
+      <div class="panel-section">
+        <div class="section-title"><span>Sound</span></div>
+        <div class="edit-radios">
+          <label><input type="radio" name="editAudio" value="recording" checked> Recording's sound</label>
+          <label><input type="radio" name="editAudio" value="master"> Song master (found automatically)</label>
+          <label><input type="radio" name="editAudio" value="mute"> No sound</label>
+        </div>
+        <select id="editMaster" class="full-select"><option value="">(none)</option></select>
+        <div class="stitch-folder-row">
+          <button id="btnEditMatch" class="btn-secondary" type="button">Check the match</button>
+        </div>
+        <p class="fx-note" id="editMatchNote"></p>
+        <div class="edit-trim">
+          <label>Fade in <input type="number" id="editFadeIn" class="text-input" min="0" max="10" step="0.1" value="0"></label>
+          <label>Fade out <input type="number" id="editFadeOut" class="text-input" min="0" max="10" step="0.1" value="0"></label>
+        </div>
+      </div>
+
+      <div class="panel-section action-section">
+        <label class="fx-note" for="editName">File name (saved in <span id="editOutDir">sm_content/edits</span>)</label>
+        <input type="text" id="editName" class="text-input" spellcheck="false">
+        <div class="action-buttons-column">
+          <button id="btnEditExport" class="btn-primary">&#127916; Export 1080x1920</button>
+        </div>
+        <div id="editJobCard" class="job-card" style="display: none;">
+          <div class="job-card-header">
+            <span id="editJobTitle" class="job-title">Exporting...</span>
+            <button id="btnEditCancel" class="btn-tiny btn-danger">Cancel</button>
+          </div>
+          <div class="progress-bar-container">
+            <div id="editJobBar" class="progress-bar-fill" style="width: 0%;"></div>
+          </div>
+          <p id="editJobMessage" class="job-message"></p>
+        </div>
+      </div>
+    </aside>
+  </main>
+
   <!-- Rendered 10s preview: modal lightbox, outside the stage layout so it can't squeeze the video.
        The source video stays loaded behind it (currentTime stays song time). -->
   <div id="previewPanel" class="modal-backdrop" hidden>
@@ -512,5 +607,6 @@
   <script src="/static/app.js"></script>
   <script src="/static/snippets.js"></script>
   <script src="/static/stitch.js"></script>
+  <script src="/static/edit.js"></script>
 </body>
 </html>

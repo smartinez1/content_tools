@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import editor
 from lyrics_sync import (
     AUDIO_DIR,
     DEFAULT_FORMAT,
@@ -1583,6 +1584,278 @@ def stream_stitch(path: str, request: Request):
     target = _inside_project(path, PROJECT_ROOT / "missing.mp4")
     if target.suffix.lower() != ".mp4" or not target.is_file():
         raise HTTPException(status_code=404, detail="Stitched video not found")
+    return range_streaming_response(request, target)
+
+
+# ---------------------------------------------------------------------------
+# Edit tab: quick edits of screen recordings (trim, 9:16 crop, sound) -> sm_content/edits/
+
+RECORDINGS_FOLDER = "recordings"
+
+
+def _recordings_dir() -> Path:
+    return PROJECT_ROOT / RECORDINGS_FOLDER
+
+
+def _edits_dir() -> Path:
+    return VIDEO_DIR / "edits"
+
+
+def _proxy_path(src: Path) -> Path:
+    return CONFIG_DIR / "proxies" / f"{src.stem}.mp4"
+
+
+def _edit_settings_file() -> Path:
+    return CONFIG_DIR / "edit_settings.json"
+
+
+def _read_edit_settings() -> dict:
+    try:
+        data = json.loads(_edit_settings_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _edit_source(value: str | None) -> Path:
+    """A recording named by the browser; it must live in the recordings folder."""
+    if not value:
+        raise HTTPException(status_code=400, detail="path required")
+    path = _inside_project(value, _recordings_dir())
+    root = _recordings_dir().resolve()
+    if root not in path.parents or path.suffix.lower() not in editor.VIDEO_EXTS or not path.is_file():
+        raise HTTPException(status_code=404, detail="Recording not found in the recordings folder.")
+    return path
+
+
+def _edit_master(value: str | None) -> Path | None:
+    if not value:
+        return None
+    wav = _inside_project(value, AUDIO_DIR)
+    if not wav.is_file():
+        raise HTTPException(status_code=404, detail=f"Audio not found: {_rel(wav)}")
+    return wav
+
+
+def _edit_playable(src: Path) -> Path | None:
+    """The file the browser can play: the recording itself or its preview copy."""
+    if src.suffix.lower() in editor.BROWSER_EXTS:
+        return src
+    proxy = _proxy_path(src)
+    return proxy if proxy.is_file() else None
+
+
+@app.get("/api/edit-sources")
+def edit_sources():
+    folder = _recordings_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    ffmpeg = find_ffmpeg()
+    saved = _read_edit_settings()
+    sources = []
+    for f in editor.list_recordings(folder):
+        try:
+            info = editor.probe(f, ffmpeg)
+        except RuntimeError:
+            continue
+        playable = _edit_playable(f)
+        sources.append({
+            "name": f.name,
+            "path": _rel(f),
+            **info,
+            "size_mb": round(f.stat().st_size / 1e6, 1),
+            "playable": playable is not None,
+            "url": f"/api/edit-video?path={quote(_rel(f))}" if playable else None,
+            "settings": saved.get(_rel(f)),
+        })
+    masters = []
+    if AUDIO_DIR.is_dir():
+        for wav in sorted(AUDIO_DIR.glob("*.wav")):
+            masters.append({"path": _rel(wav), "name": wav.name})
+    return {
+        "folder": _rel(folder),
+        "sources": sources,
+        "masters": masters,
+        "output": _rel(_edits_dir()),
+        "out": {"width": editor.OUT_W, "height": editor.OUT_H, "fps": editor.OUT_FPS},
+    }
+
+
+@app.get("/api/edit-video")
+def stream_edit_video(path: str, request: Request):
+    src = _edit_source(path)
+    playable = _edit_playable(src)
+    if playable is None:
+        raise HTTPException(status_code=404, detail="No preview copy yet (prepare it first).")
+    return range_streaming_response(request, playable)
+
+
+@app.post("/api/edit-proxy")
+def start_edit_proxy(payload: dict = Body(...)):
+    src = _edit_source(payload.get("path"))
+    job = Job("edit-proxy", src.stem)
+    with jobs_lock:
+        jobs[job.id] = job
+
+    def run():
+        job.status = "running"
+        job.message = "Preparing a preview copy..."
+        try:
+            editor.browser_copy(src, _proxy_path(src), cancel_check=lambda: job.cancel_requested)
+            job.status = "completed"
+            job.progress = 100.0
+            job.message = "Preview copy ready."
+            job.output_url = f"/api/edit-video?path={quote(_rel(src))}"
+        except editor.EditCancelled:
+            job.status = "cancelled"
+            job.message = "Stopped."
+        except Exception as e:
+            job.status = "failed"
+            job.error = str(e)
+            job.message = f"Error: {e}"
+
+    executor.submit(run)
+    return {"job_id": job.id}
+
+
+def _edit_rect(src: Path, payload: dict):
+    info = editor.probe(src)
+    s = editor.normalise_settings(payload, info)
+    return info, s, editor.crop_rect(info["width"], info["height"], s["cx"], s["cy"], s["zoom"])
+
+
+@app.post("/api/edit-frame")
+def edit_frame(payload: dict = Body(...)):
+    """The frame at time ``t`` cropped exactly like the export (``crop: false`` = the full frame)."""
+    src = _edit_source(payload.get("path"))
+    try:
+        info, s, rect = _edit_rect(src, payload)
+        try:
+            t = float(payload.get("t", 0))
+        except (TypeError, ValueError):
+            t = 0.0
+        t = max(0.0, min(t if math.isfinite(t) else 0.0, max(0.0, info["duration"] - 0.05)))
+        jpeg = editor.frame_jpeg(src, t, rect if payload.get("crop", True) else None)
+    except RuntimeError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Crop": ",".join(map(str, rect)),
+            "X-Upscale": f"{editor.upscale_factor(rect):.2f}",
+        },
+    )
+
+
+@app.post("/api/edit-match")
+def edit_match(payload: dict = Body(...)):
+    """Find where the recording's sound sits inside a song master (whole master searched)."""
+    src = _edit_source(payload.get("path"))
+    master = _edit_master(payload.get("master"))
+    if master is None:
+        raise HTTPException(status_code=400, detail="master required")
+    try:
+        at = float(payload.get("at", 0) or 0)
+    except (TypeError, ValueError):
+        at = 0.0
+    try:
+        found = editor.find_in_master(master, src, clip_start=max(0.0, at))
+    except RuntimeError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    found["reliable"] = found["confidence"] >= editor.MIN_CONFIDENCE
+    return found
+
+
+@app.put("/api/edit-settings")
+def put_edit_settings(payload: dict = Body(...)):
+    src = _edit_source(payload.get("path"))
+    settings = payload.get("settings")
+    if not isinstance(settings, dict):
+        raise HTTPException(status_code=400, detail="settings required")
+    data = _read_edit_settings()
+    data[_rel(src)] = settings
+    _write_json_atomic(_edit_settings_file(), data)
+    return {"ok": True}
+
+
+@app.post("/api/edit-export")
+def start_edit_export(payload: dict = Body(...)):
+    src = _edit_source(payload.get("path"))
+    try:
+        info = editor.probe(src)
+    except RuntimeError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    s = editor.normalise_settings(payload.get("settings") or {}, info)
+    master = _edit_master(s["master"]) if s["audio"] == "master" else None
+    if s["audio"] == "master" and master is None:
+        raise HTTPException(status_code=400, detail="Pick a song master or use the recording's sound.")
+    name = re.sub(r"[^\w .()-]+", "_", (payload.get("name") or f"{src.stem} - edit").strip()) or "edit"
+    output = _edits_dir() / f"{name}.mp4"
+    job = Job("edit", src.stem)
+    with jobs_lock:
+        jobs[job.id] = job
+
+    def run():
+        job.status = "running"
+        job.message = "Starting..."
+        scratch = output.with_name(f"{output.stem}.part.mp4")
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            position = None
+            note = ""
+            if master is not None:
+                job.message = "Finding the song in the master..."
+                found = editor.find_in_master(master, src, clip_start=s["start"])
+                if found["confidence"] >= editor.MIN_CONFIDENCE:
+                    position = found["position"]
+                    note = f" Master matched at {position:.2f} s ({found['confidence']:.0%})."
+                else:
+                    note = (
+                        f" The master did not match ({found['confidence']:.0%}), so the recording's"
+                        " own sound was used."
+                    )
+            if job.cancel_requested:
+                raise editor.EditCancelled()
+
+            def progress(fraction):
+                job.progress = round(fraction * 100, 1)
+                job.message = f"Exporting... {job.progress:.0f}%"
+
+            result = editor.export(
+                src, scratch, s, info, master=master, master_position=position,
+                on_progress=progress, cancel_check=lambda: job.cancel_requested,
+            )
+            os.replace(scratch, output)
+            job.status = "completed"
+            job.progress = 100.0
+            job.message = (
+                f"Done: {result['seconds']:.1f} s, {result['width']}x{result['height']} @ "
+                f"{result['fps']} fps, sound from {result['audio']}." + note
+            )
+            if result["upscale"] > 1.5:
+                job.message += f" Warning: the crop is enlarged {result['upscale']:.1f}x, it may look soft."
+            job.output_url = f"/api/edit-output?name={quote(output.name)}"
+            job.result = {**result, "output": _rel(output)}
+        except editor.EditCancelled:
+            scratch.unlink(missing_ok=True)
+            job.status = "cancelled"
+            job.message = "Stopped."
+        except Exception as e:
+            scratch.unlink(missing_ok=True)
+            job.status = "failed"
+            job.error = str(e)
+            job.message = f"Error: {e}"
+
+    executor.submit(run)
+    return {"job_id": job.id, "output": _rel(output)}
+
+
+@app.get("/api/edit-output")
+def stream_edit_output(name: str, request: Request):
+    target = (_edits_dir() / Path(name).name)
+    if target.suffix.lower() != ".mp4" or not target.is_file() or ".part." in target.name:
+        raise HTTPException(status_code=404, detail="Export not found")
     return range_streaming_response(request, target)
 
 

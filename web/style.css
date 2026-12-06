@@ -885,3 +885,30 @@ body {
   border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
 }
 .fmt-btn.active { background: var(--bg-card); color: var(--text-main); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
+
+/* ---- Edit ---- */
+.edit-video-wrap { position: relative; display: inline-block; line-height: 0; max-width: 100%; }
+.edit-video-wrap video { max-width: 100%; max-height: 52vh; display: block; background: #000; }
+.edit-crop {
+  position: absolute; border: 2px solid var(--accent-primary); cursor: move;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55); touch-action: none;
+  /* leave the player's own controls clickable */
+
+}
+.edit-trim { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px 12px; font-size: 12px; }
+.edit-trim label { display: flex; align-items: center; gap: 6px; }
+.edit-trim .text-input { width: 80px; }
+.edit-result { position: relative; width: 100%; max-width: 270px; aspect-ratio: 9 / 16; margin: 0 auto 10px; background: #000; border-radius: 6px; overflow: hidden; }
+.edit-result img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.edit-result .reels-overlay { inset: 0; }
+.edit-toggles, .edit-radios { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; font-size: 12px; }
+.edit-radios { flex-direction: column; gap: 4px; }
+.edit-radios label, .edit-toggles label { display: flex; align-items: center; gap: 6px; }
+.edit-grip {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 30px; height: 30px; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 16px; line-height: 1;
+  cursor: grab; pointer-events: auto; touch-action: none;
+}
+.edit-crop { pointer-events: none; }
+.edit-video-wrap[hidden], .edit-crop[hidden] { display: none; }
