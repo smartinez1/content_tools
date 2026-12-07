@@ -26,7 +26,7 @@ Modern media toolkit for lyrics alignment, karaoke captions burn-in, typography 
   - `lyrics_sync.py`: Fast CLI for batch alignment, styling, and rendering.
   - `video_fx.py`: Audio-reactive video post-processing engine.
   - `mov_to_mp4.py`: High-quality MOV to MP4 (H.264/AAC) conversion.
-  - YouTube (16:9, up to 4K) masters are edited in the Studio's **YouTube 16:9** format: files live in `sm_content/youtube/`, lyric timings are shared with the mobile version (offset auto-detected), and renders use a high-quality YouTube encode profile.
+  - YouTube (16:9, up to 4K) masters are edited in the Studio's **YouTube 16:9** format: each song's YouTube version and exports live in its own folder, lyric timings are shared with the mobile version (offset auto-detected), and renders use a high-quality YouTube encode profile.
   - `stitch_segments.py`: Joins shorter Oto export ranges into one video (video copied, sound rebuilt).
 
 ## Quickstart
@@ -34,7 +34,6 @@ Modern media toolkit for lyrics alignment, karaoke captions burn-in, typography 
 ### 1. Install dependencies
 
 ```bash
-cd scripts
 pip install -e ".[dev]"
 ```
 
@@ -54,9 +53,18 @@ If you are running the tools on a different asset folder, pass `--project-root`:
 python3 lyrics_sync_ui.py --project-root /path/to/media_assets
 ```
 
-### 3. CLI Usage
+### 3. Organise your media (one folder per song)
 
-Auto-discover song assets in `lyrics/`, `wav_files/`, and `sm_content/`:
+Everything lives under `songs/<name>/` (master, lyrics, timings, footage, exports) and unassigned files in `inbox/`. Create songs and drop files onto them in the **Songs** tab. If you still have the old flat layout (`wav_files/`, `lyrics/`, `sm_content/`, `oto_generated_clips/`, `recordings/`):
+
+```bash
+python3 migrate_library.py                # dry run: prints every planned move
+python3 migrate_library.py --apply        # moves the files (prints the undo command)
+```
+
+### 4. CLI Usage
+
+Use the assets of a song in the library (`songs/<name>/`):
 
 ```bash
 python3 lyrics_sync.py --song "espacio tiempo (2am)"

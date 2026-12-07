@@ -16,10 +16,12 @@ python -m unittest discover -s tests -v      # tests (CI uses unittest, on Pytho
 python -m unittest tests.test_video_fx.<Class>.<test_name>   # single test
 ```
 
-Flat layout: top-level modules (`lyrics_sync`, `lyrics_sync_ui`, `video_fx`, `mov_to_mp4`, `snippets`, `stitch_segments`, `editor`) are listed in `pyproject.toml` `py-modules`; there is no package directory. Python >= 3.10.
+Flat layout: top-level modules (`lyrics_sync`, `lyrics_sync_ui`, `video_fx`, `mov_to_mp4`, `snippets`, `stitch_segments`, `editor`, `library`, `migrate_library`) are listed in `pyproject.toml` `py-modules`; there is no package directory. Python >= 3.10.
 
 ## Architecture
 
+- **Song library (`library.py`)** – everything is organised per song under `<project>/songs/<name>/` (see "Asset conventions"). `Library`/`Song` resolve every file through `song.json` (master, lyrics, timings, phone/YouTube versions `compose`, `clips`, per-format `formats.<id>.time_offset`, `release_text`, `aliases`); nothing is guessed from file names any more. Paths in `song.json` are relative to the song folder and `Song.path()` refuses anything that leaves it. The server never builds folder paths itself: `lib()` / `song_or_404(name)` / `data_dir()` / `previews_dir()` / `presets_file()` in `lyrics_sync_ui.py` are evaluated per call, so tests patch only `lyrics_sync_ui.PROJECT_ROOT` (use `tests/helpers.py`: `use_project`, `add_song`). `/api/library*` (list, create, patch, lyrics, streaming `upload` straight to disk, inbox `import`, `compose` assignment, clips, trash, media) backs the **Songs** tab (`web/songs.js`). Deleting anything in the app moves it to `.content_tools/trash/`. `migrate_library.py` converts the old flat layout (dry run by default, `--apply`, `--undo <log>`; never overwrites or deletes).
+- **Header song picker** – one `#songSelect` (owned by `app.js`) drives every tab: it fires `ct:song` (and `ct:songs`); tabs read the global `currentSong`. Studio media is loaded lazily when the Studio tab is shown (`studioStale`).
 - **`lyrics_sync.py`** – core pipeline and CLI. Parses sectioned lyrics `.txt` (`[Verse-1]` headers plus a `structure:` list that expands repeated sections), force-aligns with stable-ts/Whisper to word timings, builds an ASS karaoke subtitle file (`build_ass`, styled by the `CaptionStyle` dataclass), and burns it in via ffmpeg (`render`, supports `preview=(start, dur)`, progress and cancel callbacks). Also defines the asset layout constants.
 - **`video_fx.py`** – "Lo-Fi Emo-Trap" audio-reactive post-processing. `process_video_lofi` reads frames sequentially with OpenCV, analyses audio bands with librosa (`analyze_audio_bands` → `shape_envelope` for gain/attack/release), runs `apply_fx_frame` per frame (zoom, color wash, optional color grade, fog, chromatic aberration, glitch, scanlines, noise) and pipes the frames straight into ffmpeg together with the audio. `render_fx_frame` / `render_fx_clip` run the same stack on one frame or ~1 s of frames for fast tuning. Configured by `AestheticConfig`.
 - **FX knobs are spec-driven**: every numeric knob has an entry in `AESTHETIC_SPECS` (range/step/label/group) and every effect a group in `AESTHETIC_GROUPS`; defaults equal the old hard-coded constants (a test pins the default output to the legacy pipeline). `GET /api/aesthetics` serves `aesthetic_schema()` and `web/app.js` builds the sliders from it, so a new knob = a dataclass field + a spec entry + use it in `apply_fx_frame` (a test fails if a numeric field has no spec). `AestheticConfig.from_dict` coerces and clamps untrusted input.
@@ -40,12 +42,12 @@ Flat layout: top-level modules (`lyrics_sync`, `lyrics_sync_ui`, `video_fx`, `mo
 ## Asset conventions
 
 `PROJECT_ROOT` comes from the `LYRICS_PROJECT_ROOT` env var (set by `--project-root`), defaulting to the parent of this directory (not this directory). Under it:
-- `lyrics/<song>.txt`, `wav_files/<song>.wav`, `sm_content/<song> - Compose.mp4`
-- outputs: `sm_content/<song> - lyrics.mp4` and alignment cache `sm_content/<song> - lyrics.json`; previews in `sm_content/previews/`; presets in `.lyrics_sync/presets.json`
+- `songs/<name>/` – `song.json`, `<name>.wav|.mp3` (master), `<name>.txt` (lyrics), `<name> - timings.json` (+ `.bak`), `footage/` (`<name> - Compose.mp4` phone version, `<name> - Compose 4K.mp4` YouTube version, `oto/` Oto pieces, recordings and other clips), `exports/<format>/` (`<name> - lyrics.mp4/.ass`, `snippets/`; edits in `exports/mobile/edits/`).
+- `inbox/` – files that belong to no song yet (assign them in the Songs tab).
+- `.content_tools/` – `presets.json`, `previews/` (the newest 12 are kept by `prune_previews`), `proxies/` (browser copies of mkv footage), `trash/`, `migrations/`, `legacy/`.
+- `pics/`, `other_pics/`, `gemini_gens/` – shared images (the end-card logo path is still `default_logo`).
 
-Preview clips (`<job id>.mp4/.ass`) accumulate in `sm_content/previews/`; `prune_previews` keeps the newest 12.
-
-Song/file lookups go through `find_closest` / `normalise_name` (fuzzy match, with `exclude` suffixes to skip prior outputs), so don't assume exact filenames. Importing `lyrics_sync_ui` creates the preview and config directories as a side effect.
+Older bullets above that mention `sm_content/`, `wav_files/`, `lyrics/`, `oto_generated_clips/`, `recordings/` or `.lyrics_sync/` describe the layout before the library: read those paths as the song-folder equivalents listed here (e.g. snippets go to `songs/<name>/exports/<format>/snippets/`, the Stitch tab joins `footage/oto/` and sets the result as the song's Compose version for the chosen format, the Edit tab edits the song's `footage/`, subtitle offsets live in `song.json`).
 
 ## Notes
 
