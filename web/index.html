@@ -416,6 +416,88 @@
     </aside>
   </main>
 
+  <!-- Songs: the library (one folder per song) -->
+  <main class="studio-layout snippet-layout songs-layout" id="songsLayout" data-tab-layout="songs" hidden>
+    <section class="stage-pane">
+      <div class="lines-card">
+        <div class="lines-card-header"><h3>New song</h3></div>
+        <div class="songs-new">
+          <input type="text" id="songsNewName" class="text-input" placeholder="Song name" spellcheck="false">
+          <input type="text" id="songsNewRelease" class="text-input" placeholder="Release text (e.g. 20.11.2026)" spellcheck="false">
+          <button id="btnSongsCreate" class="btn-secondary" type="button">Create</button>
+        </div>
+        <p class="fx-note" id="songsCreateNote"></p>
+      </div>
+
+      <div class="lines-card">
+        <div class="lines-card-header"><h3>Library</h3><span class="lines-meta" id="songsCount"></span></div>
+        <div id="songsGrid" class="songs-grid"><div class="placeholder-msg">Loading...</div></div>
+      </div>
+
+      <div class="lines-card">
+        <div class="lines-card-header"><h3>Inbox</h3><span class="lines-meta" id="songsInboxMeta"></span></div>
+        <p class="fx-note songs-pad">Files that belong to no song yet (<code>inbox/</code>). Copy new Windows recordings or Oto exports here, then assign them to the selected song.</p>
+        <div id="songsInbox" class="songs-list"></div>
+      </div>
+    </section>
+
+    <aside class="control-panel">
+      <div class="panel-section">
+        <div class="section-title"><span id="songsTitle">Song</span></div>
+        <div id="songsEmpty" class="placeholder-msg">Pick a song in the header, or create one.</div>
+        <div id="songsDetail" hidden>
+          <div class="control-group">
+            <label for="songsRelease">Release text (end card of the snippets)</label>
+            <input type="text" id="songsRelease" class="text-input" spellcheck="false">
+          </div>
+          <div id="songsDrop" class="songs-drop" tabindex="0">
+            Drop files here: audio becomes the master, videos go to
+            <select id="songsDropRole" class="songs-role"><option value="footage">footage</option><option value="oto">Oto pieces</option></select>
+            <span class="fx-note">or</span> <button id="btnSongsPick" class="btn-tiny" type="button">choose files</button>
+            <input type="file" id="songsFile" multiple hidden>
+            <div id="songsUploads" class="songs-uploads"></div>
+          </div>
+          <video id="songsPlayer" class="songs-player" controls playsinline preload="metadata" hidden></video>
+        </div>
+      </div>
+
+      <div class="panel-section" id="songsSecMaster" hidden>
+        <div class="section-title"><span>Master audio</span></div>
+        <div id="songsMaster"></div>
+      </div>
+
+      <div class="panel-section" id="songsSecLyrics" hidden>
+        <div class="section-title"><span>Lyrics</span></div>
+        <textarea id="songsLyrics" class="songs-lyrics" spellcheck="false" placeholder="[Verse-1]&#10;first line&#10;second line&#10;&#10;[Chorus]&#10;...&#10;&#10;structure: Verse-1, Chorus, Verse-1, Chorus"></textarea>
+        <div class="stitch-folder-row">
+          <button id="btnSongsSaveLyrics" class="btn-secondary" type="button">Save lyrics</button>
+        </div>
+        <p class="fx-note" id="songsLyricsNote">After changing the text, run Re-align in the Studio.</p>
+      </div>
+
+      <div class="panel-section" id="songsSecFootage" hidden>
+        <div class="section-title"><span>Footage</span></div>
+        <div id="songsFootage" class="songs-list"></div>
+      </div>
+
+      <div class="panel-section" id="songsSecOto" hidden>
+        <div class="section-title"><span>Oto pieces</span></div>
+        <div id="songsOto" class="songs-list"></div>
+        <p class="fx-note">Join them in the Stitch tab.</p>
+      </div>
+
+      <div class="panel-section" id="songsSecExports" hidden>
+        <div class="section-title"><span>Exports</span></div>
+        <div id="songsExports" class="songs-list"></div>
+      </div>
+
+      <div class="panel-section" id="songsSecDanger" hidden>
+        <button id="btnSongsTrash" class="btn-secondary btn-danger" type="button">Move this song to the trash</button>
+        <p class="fx-note">Nothing is erased: the folder goes to <code>.content_tools/trash/</code>.</p>
+      </div>
+    </aside>
+  </main>
+
   <!-- Stitch: join the ranges of a long Oto export into one video -->
   <main class="studio-layout snippet-layout stitch-layout" id="stitchLayout" hidden>
     <section class="stage-pane">
@@ -436,10 +518,10 @@
 
     <aside class="control-panel">
       <div class="panel-section">
-        <div class="section-title"><span>Exports</span></div>
-        <label class="fx-note" for="stitchFolder">Folder (inside the project)</label>
+        <div class="section-title"><span>Oto exports of this song</span></div>
+        <label class="fx-note" for="stitchFolder">Folder (the song's footage/oto/; put the pieces there from the Songs tab)</label>
         <div class="stitch-folder-row">
-          <input type="text" id="stitchFolder" class="text-input" placeholder="oto_generated_clips" spellcheck="false">
+          <input type="text" id="stitchFolder" class="text-input" readonly spellcheck="false">
           <button id="btnStitchRefresh" class="btn-secondary" type="button">Refresh</button>
         </div>
         <label class="fx-note" for="stitchGroup">Video (pieces are grouped by name)</label>
@@ -461,7 +543,7 @@
         <div class="section-title"><span>Sound</span></div>
         <label class="switch-label"><input type="radio" name="stitchAudio" value="pieces"> Pieces' own sound (sample-accurate joins, only if exported with <b>No fade</b>)</label>
         <label class="switch-label"><input type="radio" name="stitchAudio" value="master" checked> Song master (recommended: Oto's default fade-out leaves a dip at every join)</label>
-        <select id="stitchMaster" class="full-select" disabled><option value="">No masters in wav_files/</option></select>
+        <select id="stitchMaster" class="full-select" disabled><option value="">This song has no master</option></select>
         <label class="switch-label" title="Measures where the picture starts inside the master by comparing it with the first piece's sound">
           <input type="checkbox" id="stitchAudioAuto" checked disabled> Align the master automatically</label>
         <div class="fx-row">
@@ -474,9 +556,8 @@
 
       <div class="panel-section">
         <div class="section-title"><span>Output</span></div>
-        <label class="switch-label"><input type="radio" name="stitchOut" value="joined" checked> <span id="stitchOutJoined">joined/&lt;name&gt;.mp4</span></label>
-        <label class="switch-label"><input type="radio" name="stitchOut" value="mobile"> <span id="stitchOutMobile">sm_content/&lt;name&gt; - Compose.mp4 (Mobile)</span></label>
-        <label class="switch-label"><input type="radio" name="stitchOut" value="youtube"> <span id="stitchOutYoutube">sm_content/youtube/&lt;name&gt; - Compose.mp4 (YouTube)</span></label>
+        <label class="switch-label"><input type="radio" name="stitchOut" value="youtube" checked> <span id="stitchOutYoutube">YouTube version (4K)</span></label>
+        <label class="switch-label"><input type="radio" name="stitchOut" value="mobile"> <span id="stitchOutMobile">Mobile version</span></label>
         <p class="fx-note" id="stitchOutNote"></p>
       </div>
 
@@ -558,10 +639,9 @@
         <div class="section-title"><span>Sound</span></div>
         <div class="edit-radios">
           <label><input type="radio" name="editAudio" value="recording" checked> Recording's sound</label>
-          <label><input type="radio" name="editAudio" value="master"> Song master (found automatically)</label>
+          <label><input type="radio" name="editAudio" value="master"> The song's master (found automatically)</label>
           <label><input type="radio" name="editAudio" value="mute"> No sound</label>
         </div>
-        <select id="editMaster" class="full-select"><option value="">(none)</option></select>
         <div class="stitch-folder-row">
           <button id="btnEditMatch" class="btn-secondary" type="button">Check the match</button>
         </div>
@@ -609,5 +689,6 @@
   <script src="/static/snippets.js"></script>
   <script src="/static/stitch.js"></script>
   <script src="/static/edit.js"></script>
+  <script src="/static/songs.js"></script>
 </body>
 </html>

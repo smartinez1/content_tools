@@ -203,7 +203,8 @@
         els.song.appendChild(opt);
       });
       if (!data.logo) els.songNote.textContent += " Logo file not found: the end card will only show the text.";
-      if (sources.length) selectSong(sources[0].name);
+      const wanted = typeof currentSong !== "undefined" ? currentSong : null;
+      if (sources.length) selectSong((sources.find((x) => x.name === wanted) || sources[0]).name);
       else applyConfig({});
     } catch (err) {
       els.song.innerHTML = `<option value="">Failed to load: ${err.message}</option>`;
@@ -218,7 +219,8 @@
     els.video.load();
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(settingsKey(name)) || "{}"); } catch (_) { saved = {}; }
-    applyConfig(saved);
+    const src = sources.find((x) => x.name === name);
+    applyConfig(src?.release_text ? { release_text: src.release_text, ...saved } : saved);
   }
 
   async function loadList() {
@@ -491,5 +493,9 @@
 
   // switching the studio's format re-reads the sources / exports of that format's folder
   document.addEventListener("ct:format", () => { if (loaded) init(); });
+  // the header's song picker drives this tab too
+  document.addEventListener("ct:song", (e) => {
+    if (loaded && e.detail && sources.some((x) => x.name === e.detail)) selectSong(e.detail);
+  });
   document.addEventListener("DOMContentLoaded", setup);
 })();

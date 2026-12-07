@@ -731,6 +731,12 @@ async function loadSongs() {
   }
 }
 
+// Songs tab: re-read the library, optionally selecting a (new) song
+window.reloadSongs = async (name) => {
+  if (name) currentSong = name;
+  await loadSongs();
+};
+
 // Studio media is only fetched while the Studio tab is showing; switching song elsewhere is cheap.
 let studioStale = null;
 

@@ -16,10 +16,8 @@ Repeated sections in the structure list are expanded automatically.
 
 Project layout (auto-discovered when using --song):
 
-    lyrics/<song>.txt
-    wav_files/<song>.wav
-    sm_content/<song> - Compose.mp4
-    sm_content/<song> - lyrics.mp4   (output)
+    songs/<song>/<song>.txt, <song>.wav, footage/<song> - Compose.mp4
+    songs/<song>/exports/mobile/<song> - lyrics.mp4   (output)
 
 Examples:
 
@@ -977,7 +975,7 @@ def main():
     parser.add_argument("video", type=Path, nargs="?", help="input video (omit with --song)")
     parser.add_argument("lyrics", type=Path, nargs="?", help="lyric .txt file (omit with --song)")
     parser.add_argument("audio", type=Path, nargs="?", help="audio to align against (default: video audio)")
-    parser.add_argument("--song", help="auto-discover assets by song name in lyrics/, wav_files/, sm_content/")
+    parser.add_argument("--song", help="use the assets of this song in the library (songs/<name>/)")
     parser.add_argument("--audio", type=Path, dest="audio_opt", help="align against this audio instead of the video audio")
     parser.add_argument("-o", "--output", type=Path, help="output video (default: <video> - lyrics.mp4)")
     parser.add_argument("--model", default="small", help="Whisper model size (default: small)")
@@ -995,40 +993,34 @@ def main():
     parser.add_argument("--preview", nargs=2, type=float, metavar=("START", "DURATION"), help="render only a preview segment")
     args = parser.parse_args()
 
-    global PROJECT_ROOT, LYRICS_DIR, AUDIO_DIR, VIDEO_DIR
+    global PROJECT_ROOT
     if args.project_root:
         PROJECT_ROOT = args.project_root.expanduser().resolve()
-        LYRICS_DIR = PROJECT_ROOT / "lyrics"
-        AUDIO_DIR = PROJECT_ROOT / "wav_files"
-        VIDEO_DIR = PROJECT_ROOT / "sm_content"
 
     if args.song:
-        song = args.song
-        video = (
-            args.video
-            or find_closest(VIDEO_DIR, song, {".mp4", ".mov", ".m4v"}, exclude=NON_SOURCE_MARKERS)
-            or find_closest(PROJECT_ROOT, song, {".mp4", ".mov", ".m4v"}, exclude=NON_SOURCE_MARKERS)
-        )
-        if video is None:
-            sys.exit(f"No source video for {song!r} found in {VIDEO_DIR} (excluding rendered lyrics/snippet files).")
-        video = video.expanduser().resolve()
+        import library
 
-        lyrics = args.lyrics or find_closest(LYRICS_DIR, song, {".txt"}) or find_closest(PROJECT_ROOT, song, {".txt"})
+        entry = library.Library(PROJECT_ROOT).get(args.song)
+        if entry is None:
+            sys.exit(f"No song {args.song!r} in {PROJECT_ROOT / library.SONGS_DIRNAME} (create it in the Songs tab).")
+        video = args.video or entry.compose("mobile")
+        if video is None:
+            sys.exit(f"{entry.name!r} has no mobile video (set one in the Songs tab).")
+        video = video.expanduser().resolve()
+        lyrics = args.lyrics or entry.lyrics
         if lyrics is None:
-            sys.exit(f"No lyric .txt for {song!r} found in {LYRICS_DIR}.")
+            sys.exit(f"{entry.name!r} has no lyrics yet (add them in the Songs tab).")
 
         audio_arg = args.audio_opt or args.audio
         if audio_arg is None and not has_audio(video):
-            audio_arg = find_closest(AUDIO_DIR, song, {".wav"}) or find_closest(PROJECT_ROOT, song, {".mp3"})
+            audio_arg = entry.master
             if audio_arg is None:
-                sys.exit(f"{video.name} has no audio and no WAV/MP3 master was found for {song!r}.")
-        if audio_arg is None:
-            wav_master = find_closest(AUDIO_DIR, song, {".wav"})
-            if wav_master:
-                print(f"Note: aligning against video audio; WAV master available at {wav_master.name} (pass --audio to use it).")
+                sys.exit(f"{video.name} has no audio and {entry.name!r} has no master.")
+        if audio_arg is None and entry.master:
+            print(f"Note: aligning against video audio; master available at {entry.master.name} (pass --audio to use it).")
 
-        output = args.output or (VIDEO_DIR / f"{song} - lyrics.mp4")
-        timings = args.timings or output.with_suffix(".json")
+        output = args.output or entry.exports_dir("mobile") / f"{entry.name} - lyrics.mp4"
+        timings = args.timings or entry.timings_path
     else:
         if not args.video or not args.lyrics:
             parser.error("provide video and lyrics, or use --song")

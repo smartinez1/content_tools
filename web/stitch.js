@@ -16,7 +16,6 @@
     audioStart: $("stitchAudioStart"),
     audioAuto: $("stitchAudioAuto"),
     reencode: $("stitchReencode"),
-    outJoined: $("stitchOutJoined"),
     outMobile: $("stitchOutMobile"),
     outYoutube: $("stitchOutYoutube"),
     outNote: $("stitchOutNote"),
@@ -53,13 +52,27 @@
   }
 
   // ---------------- loading ----------------
+  const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
+  let loadedFor = null;
+
   async function load({ keepGroup = true } = {}) {
+    loadedFor = song();
+    if (!loadedFor) {
+      data = null;
+      order = [];
+      els.group.replaceChildren(el("option", { value: "", textContent: "Pick a song in the header" }));
+      els.segments.replaceChildren(el("div", { className: "placeholder-msg", textContent: "Pick a song in the header." }));
+      els.total.textContent = "";
+      els.warnings.replaceChildren();
+      els.groupNote.textContent = "";
+      updateButtons();
+      return;
+    }
     const wanted = keepGroup ? els.group.value || savedGroup() : savedGroup();
     els.segments.replaceChildren(el("div", { className: "placeholder-msg", textContent: "Reading the pieces..." }));
     els.btnRefresh.disabled = true;
     try {
-      const q = els.folder.value.trim();
-      const res = await fetch("/api/stitch-sources" + (q ? `?folder=${encodeURIComponent(q)}` : ""));
+      const res = await fetch(`/api/stitch-sources?song=${encodeURIComponent(loadedFor)}`);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
       data = body;
@@ -70,7 +83,7 @@
       els.segments.replaceChildren(
         el("div", {
           className: "placeholder-msg",
-          textContent: `${err.message} Put the Oto exports in <project>/oto_generated_clips (or type another folder above).`,
+          textContent: `${err.message}`,
         })
       );
       els.total.textContent = "";
@@ -86,15 +99,24 @@
     els.group.replaceChildren(
       ...(data.groups.length
         ? data.groups.map((g) => el("option", { value: g.name, textContent: `${g.name} (${g.segments.length})` }))
-        : [el("option", { value: "", textContent: "No .mp4 pieces in this folder" })])
+        : [el("option", { value: "", textContent: "No Oto pieces for this song yet" })])
     );
     if (data.groups.some((g) => g.name === wanted)) els.group.value = wanted;
 
     els.master.replaceChildren(
-      ...(data.masters.length
-        ? data.masters.map((m) => el("option", { value: m.path, textContent: `${m.name} (${fmtDur(m.seconds)})` }))
-        : [el("option", { value: "", textContent: "No masters in wav_files/" })])
+      el("option", {
+        value: data.audio ? "master" : "",
+        textContent: data.audio ? `${data.audio.name} (${fmtDur(data.audio.seconds)})` : "This song has no master (add it in the Songs tab)",
+      })
     );
+    if (!data.groups.length) {
+      els.segments.replaceChildren(
+        el("div", {
+          className: "placeholder-msg",
+          textContent: `No Oto pieces in ${data.folder}/. Drop them onto this song in the Songs tab (role: Oto piece).`,
+        })
+      );
+    }
     selectGroup();
   }
 
@@ -106,10 +128,10 @@
     const g = group();
     try { if (g) localStorage.setItem(GROUP_KEY, g.name); } catch (_) { /* ignore */ }
     order = g ? g.segments.map((seg) => ({ seg, on: true })) : [];
-    // the song's master, when one matches the group name
-    if (g?.audio) els.master.value = g.audio.path;
-    // Oto fades every export out unless told not to, so the matching master is the safe default
-    document.querySelector(`input[name="stitchAudio"][value="${g?.audio ? "master" : "pieces"}"]`).checked = true;
+    // Oto fades every export out unless told not to, so the song's master is the safe default
+    document.querySelector(`input[name="stitchAudio"][value="${data?.audio ? "master" : "pieces"}"]`).checked = true;
+    // 4K pieces are the YouTube version, vertical ones the phone version
+    if (g) document.querySelector(`input[name="stitchOut"][value="${g.suggested_target}"]`).checked = true;
     renderSegments();
     renderSide();
   }
@@ -182,8 +204,8 @@
       warns.push(`The pieces differ (${[...shapes].join(" / ")}). Tick “Re-encode” or the picture will glitch at the joins.`);
     }
     if (radio("stitchAudio") === "master" && data) {
-      const m = data.masters.find((x) => x.path === els.master.value);
-      if (!m) warns.push("Pick a song master, or switch to the pieces' own sound.");
+      const m = data.audio;
+      if (!m) warns.push("This song has no master: add it in the Songs tab, or switch to the pieces' own sound.");
       else if (!els.audioAuto.checked && m.seconds - Number(els.audioStart.value || 0) < total - 0.05) {
         warns.push(`The master (${fmtDur(m.seconds)}) is shorter than the picture (${fmtDur(total)}); the sound will end early.`);
       }
@@ -194,7 +216,7 @@
     let note = "";
     if (g) {
       note = `${g.segments.length} pieces · ${fmtDur(g.seconds)} · ${g.width}×${g.height} @ ${+g.fps.toFixed(2)} fps`;
-      note += g.audio ? ` · master: ${g.audio.name}` : " · no matching master in wav_files/";
+      note += data.audio ? ` · master: ${data.audio.name}` : " · no master for this song";
       const base = (/^(.*\S) \d+$/.exec(g.name) || [])[1];
       if (base && data.groups.filter((x) => (/^(.*\S) \d+$/.exec(x.name) || [])[1] === base).length > 1) {
         note += `. These look like pieces of one video (“${base} 1”, “${base} 2”...): Oto's naming for one export is “${base}”, “${base}_2”, “${base}_3”.`;
@@ -202,21 +224,16 @@
     }
     els.groupNote.textContent = note;
 
-    const sel = g ? g.output : "joined/<name>.mp4";
-    els.outJoined.textContent = sel + " (the YouTube format finds it here)";
-    els.outMobile.textContent = (g ? g.compose.mobile.path : "sm_content/<name> - Compose.mp4") + " (Mobile)";
-    els.outYoutube.textContent = (g ? g.compose.youtube.path : "sm_content/youtube/<name> - Compose.mp4") + " (YouTube)";
+    els.outYoutube.textContent = (g ? g.targets.youtube.path : "footage/<song> - Compose 4K.mp4") + " (YouTube version)";
+    els.outMobile.textContent = (g ? g.targets.mobile.path : "footage/<song> - Compose.mp4") + " (Mobile version)";
     const bits = [];
-    if (g?.output_url) bits.push(`A joined version already exists (${g.output_size_mb} MB). `);
     const target = radio("stitchOut");
-    if (g && target !== "joined" && g.compose[target]?.exists) {
-      bits.push(`A ${target} Compose video with that name already exists. `);
-    }
-    bits.push("The file is written aside and only replaces an existing one when the join succeeds.");
+    if (g && g.targets[target]?.exists) bits.push(`That file already exists${g.targets[target].current ? " and is the song's current version" : ""}. `);
+    bits.push("The joined video becomes the song's version for that format. It is written aside and only replaces an existing one when the join succeeds.");
     els.outNote.textContent = bits.join("");
 
     const useMaster = radio("stitchAudio") === "master";
-    els.master.disabled = !useMaster || !data?.masters.length;
+    els.master.disabled = true;
     els.audioAuto.disabled = !useMaster;
     els.audioStart.disabled = !useMaster || els.audioAuto.checked;
     updateButtons();
@@ -231,22 +248,20 @@
     const g = group();
     const files = enabled();
     if (!g || files.length < 2) return;
-    const target = radio("stitchOut"); // joined | mobile | youtube
-    const compose = target === "joined" ? null : g.compose[target];
-    if (compose?.exists && !confirm(`Replace ${compose.path}? The old file is kept until the new one is ready.`)) return;
+    const target = radio("stitchOut"); // youtube | mobile
+    const existing = g.targets[target];
+    if (existing?.exists && !confirm(`Replace ${existing.path}? The old file is kept until the new one is ready.`)) return;
     const useMaster = radio("stitchAudio") === "master";
-    if (useMaster && !els.master.value) return alert("Pick a song master first.");
+    if (useMaster && !data?.audio) return alert("This song has no master audio.");
     const payload = {
-      folder: data.folder,
+      song: loadedFor,
       group: g.name,
       files: files.map((s) => s.name),
       reencode: els.reencode.checked,
-      output: compose ? compose.path : g.output,
+      target,
+      use_master: useMaster,
     };
-    if (useMaster) {
-      payload.audio = els.master.value;
-      payload.audio_start = els.audioAuto.checked ? "auto" : Number(els.audioStart.value) || 0;
-    }
+    if (useMaster) payload.audio_start = els.audioAuto.checked ? "auto" : Number(els.audioStart.value) || 0;
     try {
       const res = await fetch("/api/stitch", {
         method: "POST",
@@ -310,7 +325,6 @@
   // ---------------- wiring ----------------
   function setup() {
     els.btnRefresh.addEventListener("click", () => load());
-    els.folder.addEventListener("keydown", (e) => { if (e.key === "Enter") load({ keepGroup: false }); });
     els.group.addEventListener("change", selectGroup);
     document.querySelectorAll('input[name="stitchAudio"], input[name="stitchOut"]').forEach((r) =>
       r.addEventListener("change", renderSide)
@@ -324,7 +338,7 @@
     });
     document.addEventListener("ct:tab", (e) => {
       if (e.detail === "stitch") {
-        if (!started) {
+        if (!started || loadedFor !== song()) {
           started = true;
           load();
         }
@@ -332,6 +346,7 @@
         els.video.pause();
       }
     });
+    document.addEventListener("ct:song", () => { if (window.ctActiveTab === "stitch") load({ keepGroup: false }); });
     // snippets.js restores the last tab before this listener exists
     let last = "";
     try { last = localStorage.getItem("ct.activeTab") || ""; } catch (_) { /* ignore */ }

@@ -1,0 +1,362 @@
+// Songs tab: the library (songs/<name>/): create songs, add the master, lyrics and footage, assign
+// the inbox, set the phone / YouTube versions. Talks to /api/library/*; the header's song picker
+// (app.js) decides which song is selected and fires "ct:song".
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    newName: $("songsNewName"), newRelease: $("songsNewRelease"), btnCreate: $("btnSongsCreate"), createNote: $("songsCreateNote"),
+    grid: $("songsGrid"), count: $("songsCount"), inbox: $("songsInbox"), inboxMeta: $("songsInboxMeta"),
+    title: $("songsTitle"), empty: $("songsEmpty"), detail: $("songsDetail"), release: $("songsRelease"),
+    drop: $("songsDrop"), dropRole: $("songsDropRole"), btnPick: $("btnSongsPick"), file: $("songsFile"),
+    uploads: $("songsUploads"), player: $("songsPlayer"),
+    secMaster: $("songsSecMaster"), master: $("songsMaster"),
+    secLyrics: $("songsSecLyrics"), lyrics: $("songsLyrics"), btnLyrics: $("btnSongsSaveLyrics"), lyricsNote: $("songsLyricsNote"),
+    secFootage: $("songsSecFootage"), footage: $("songsFootage"),
+    secOto: $("songsSecOto"), oto: $("songsOto"),
+    secExports: $("songsSecExports"), exports: $("songsExports"),
+    secDanger: $("songsSecDanger"), btnTrash: $("btnSongsTrash"),
+  };
+  const FORMAT_LABEL = { mobile: "Mobile", youtube: "YouTube" };
+  let lib = null; // /api/library
+  let detail = null; // /api/library/songs/<id>
+  let started = false;
+
+  const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
+  const q = encodeURIComponent;
+
+  function el(tag, props = {}, ...kids) {
+    const node = Object.assign(document.createElement(tag), props);
+    kids.forEach((k) => node.append(k));
+    return node;
+  }
+  const btn = (label, title, fn, cls = "btn-tiny") => {
+    const b = el("button", { className: cls, textContent: label, title, type: "button" });
+    b.addEventListener("click", fn);
+    return b;
+  };
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      ...opts,
+      headers: opts.body && !(opts.body instanceof File) ? { "Content-Type": "application/json", ...(opts.headers || {}) } : opts.headers,
+      body: opts.body && !(opts.body instanceof File) && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+    return body;
+  }
+  const fmtDur = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(0).padStart(2, "0")}`;
+
+  // ---------------- library ----------------
+  async function loadLibrary() {
+    try {
+      lib = await api("/api/library");
+    } catch (e) {
+      els.grid.replaceChildren(el("div", { className: "placeholder-msg", textContent: `Could not load: ${e.message}` }));
+      return;
+    }
+    renderGrid();
+    renderInbox();
+    await loadDetail();
+  }
+
+  function chip(text, ok) {
+    return el("span", { className: `song-chip ${ok === undefined ? "" : ok ? "ok" : "miss"}`, textContent: text });
+  }
+
+  function renderGrid() {
+    els.count.textContent = `${lib.songs.length} song(s)`;
+    if (!lib.songs.length) {
+      els.grid.replaceChildren(el("div", { className: "placeholder-msg", textContent: "No songs yet. Create one above, or run migrate_library.py to import the old folders." }));
+      return;
+    }
+    els.grid.replaceChildren(
+      ...lib.songs.map((s) => {
+        const card = el(
+          "div",
+          { className: "song-card" + (s.name === song() ? " active" : "") },
+          el("h4", { textContent: s.name, title: s.name }),
+          el(
+            "div",
+            { className: "song-chips" },
+            chip("master", s.master),
+            chip("lyrics", s.lyrics),
+            chip("timings", s.timings),
+            chip("mobile", s.compose.mobile),
+            chip("YouTube", s.compose.youtube),
+            chip(`${s.lyric_videos.mobile || s.lyric_videos.youtube ? "rendered" : "not rendered"}`, s.lyric_videos.mobile || s.lyric_videos.youtube),
+            ...(s.snippets ? [chip(`${s.snippets} snippet(s)`)] : []),
+            ...(s.edits ? [chip(`${s.edits} edit(s)`)] : []),
+            ...(s.oto_pieces ? [chip(`${s.oto_pieces} Oto piece(s)`)] : []),
+            ...(s.untracked ? [chip(`${s.untracked} unlisted video(s)`, false)] : [])
+          )
+        );
+        card.addEventListener("click", () => pick(s.name));
+        return card;
+      })
+    );
+  }
+
+  // the header picker is the single source of truth
+  function pick(name) {
+    const sel = $("songSelect");
+    if (sel && [...sel.options].some((o) => o.value === name)) {
+      sel.value = name;
+      sel.dispatchEvent(new Event("change"));
+    }
+  }
+
+  async function loadDetail() {
+    const name = song();
+    const known = lib?.songs.find((s) => s.name === name);
+    if (!name || !known) {
+      detail = null;
+      renderDetail();
+      return;
+    }
+    try {
+      detail = await api(`/api/library/songs/${q(known.id)}`);
+    } catch (e) {
+      detail = null;
+    }
+    renderDetail();
+  }
+
+  // ---------------- inbox ----------------
+  function renderInbox() {
+    const rows = lib.inbox;
+    els.inboxMeta.textContent = rows.length ? `${rows.length} file(s)` : "";
+    if (!rows.length) {
+      els.inbox.replaceChildren(el("div", { className: "placeholder-msg", textContent: "The inbox is empty." }));
+      return;
+    }
+    els.inbox.replaceChildren(
+      ...rows.map((r) => {
+        const meta = [r.folder, r.width ? `${r.width}×${r.height}` : "", r.duration ? fmtDur(r.duration) : "", `${r.size_mb} MB`]
+          .filter(Boolean)
+          .join(" · ");
+        const guess = r.guess ? ` (looks like: ${r.guess})` : "";
+        const buttons = el("span", { className: "btns" });
+        if (/\.(wav|mp3|flac|m4a)$/i.test(r.name)) buttons.append(btn("→ master", "Use as this song's master", () => assign(r, "master")));
+        else {
+          buttons.append(btn("▶", "Play", () => play(`/api/library/inbox-media?path=${q(r.path)}`)));
+          buttons.append(btn("→ footage", "Add to this song's footage", () => assign(r, "footage")));
+          buttons.append(btn("→ Oto piece", "Add as an Oto piece (for Stitch)", () => assign(r, "oto")));
+        }
+        return el("div", { className: "songs-row" }, el("div", {}, el("div", { className: "nm", textContent: r.name, title: r.name }), el("div", { className: "meta", textContent: meta + guess })), buttons);
+      })
+    );
+  }
+
+  async function assign(row, role) {
+    if (!detail) return alert("Pick a song first (header).");
+    if (role === "master" && detail.master && !confirm("Replace the current master? The old one goes to the trash.")) return;
+    try {
+      if (role === "master" && detail.master) {
+        await api(`/api/library/songs/${q(detail.id)}/files?path=${q(detail.master_file.path)}`, { method: "DELETE" });
+      }
+      await api(`/api/library/songs/${q(detail.id)}/import`, { method: "POST", body: { path: row.path, role } });
+    } catch (e) {
+      return alert(e.message);
+    }
+    await loadLibrary();
+  }
+
+  // ---------------- detail ----------------
+  function play(url) {
+    els.player.hidden = false;
+    els.player.src = url;
+    els.player.play().catch(() => {});
+  }
+  const mediaUrl = (path) => `/api/library/media?song=${q(detail.id)}&path=${q(path)}`;
+
+  function row(name, meta, ...buttons) {
+    return el(
+      "div",
+      { className: "songs-row" },
+      el("div", {}, el("div", { className: "nm", textContent: name, title: name }), el("div", { className: "meta", textContent: meta })),
+      el("span", { className: "btns" }, ...buttons)
+    );
+  }
+
+  function renderDetail() {
+    const has = !!detail;
+    els.empty.hidden = has;
+    els.detail.hidden = !has;
+    [els.secMaster, els.secLyrics, els.secFootage, els.secExports, els.secDanger].forEach((n) => { n.hidden = !has; });
+    els.secOto.hidden = !has;
+    els.title.textContent = has ? detail.name : "Song";
+    if (!has) {
+      els.empty.textContent = song() ? "Loading..." : "Pick a song in the header, or create one.";
+      return;
+    }
+    els.release.value = detail.release_text || "";
+    renderGrid();
+
+    // master
+    els.master.replaceChildren(
+      detail.master_file
+        ? row(detail.master_file.name, `${detail.master_file.size_mb} MB`,
+            btn("▶", "Play the master", () => play(mediaUrl(detail.master_file.path))))
+        : el("div", { className: "placeholder-msg", textContent: "No master yet: drop a .wav above (or pick one from the inbox)." })
+    );
+
+    // lyrics
+    if (document.activeElement !== els.lyrics) els.lyrics.value = detail.lyrics_text || "";
+
+    // footage
+    els.footage.replaceChildren(
+      ...(detail.footage.length ? detail.footage : [null]).map((f) => {
+        if (!f) return el("div", { className: "placeholder-msg", textContent: "No footage yet." });
+        const used = FORMAT_LABEL[(f.role || "").split(":")[1]];
+        const meta = [f.width ? `${f.width}×${f.height}` : "", f.fps ? `${+f.fps.toFixed(2)} fps` : "", f.duration ? fmtDur(f.duration) : "", `${f.size_mb} MB`,
+          used ? `${used} version` : f.role === "clip" ? "clip" : "not listed"].filter(Boolean).join(" · ");
+        const buttons = [btn("▶", "Play", () => play(mediaUrl(f.path)))];
+        for (const fmt of Object.keys(FORMAT_LABEL)) {
+          if (detail.compose[fmt] !== f.path) {
+            buttons.push(btn(`as ${FORMAT_LABEL[fmt]}`, `Use as the song's ${FORMAT_LABEL[fmt]} version`, () => setCompose(fmt, f.path)));
+          }
+        }
+        if (f.role === "untracked") buttons.push(btn("+ clip", "Remember it as a clip", () => addClip(f.path)));
+        if (f.role === "clip" || f.role === "untracked") buttons.push(btn("Edit", "Open in the Edit tab", () => openEdit(f.path)));
+        if (f.role === "clip") buttons.push(btn("→ inbox", "Unlink: move it back to the inbox", () => unlink(f.clip.id)));
+        buttons.push(btn("🗑", "Move to the trash", () => trash(f.path)));
+        return row(f.name, meta, ...buttons);
+      })
+    );
+
+    // oto
+    els.oto.replaceChildren(
+      ...(detail.oto.length ? detail.oto : [null]).map((f) =>
+        f
+          ? row(f.name, `${f.width}×${f.height} · ${fmtDur(f.duration)} · ${f.size_mb} MB`,
+              btn("▶", "Play", () => play(mediaUrl(f.path))), btn("🗑", "Move to the trash", () => trash(f.path)))
+          : el("div", { className: "placeholder-msg", textContent: "No Oto pieces. Drop them above with the role 'Oto pieces'." })
+      )
+    );
+
+    // exports
+    const rows = [];
+    for (const fmt of Object.keys(FORMAT_LABEL)) {
+      for (const f of detail.exports[fmt] || []) {
+        rows.push(row(f.name, `${FORMAT_LABEL[fmt]} · ${f.kind} · ${f.size_mb} MB`,
+          btn("▶", "Play", () => play(mediaUrl(f.path))),
+          el("a", { className: "btn-tiny", href: mediaUrl(f.path), download: f.name, textContent: "⬇" }),
+          btn("🗑", "Move to the trash", () => trash(f.path))));
+      }
+    }
+    els.exports.replaceChildren(...(rows.length ? rows : [el("div", { className: "placeholder-msg", textContent: "Nothing exported yet." })]));
+  }
+
+  async function mutate(fn) {
+    try {
+      await fn();
+    } catch (e) {
+      alert(e.message);
+    }
+    await loadLibrary();
+  }
+  const setCompose = (fmt, path) => mutate(() => api(`/api/library/songs/${q(detail.id)}/compose`, { method: "PUT", body: { format: fmt, path } }));
+  const addClip = (path) => mutate(() => api(`/api/library/songs/${q(detail.id)}/clips`, { method: "POST", body: { file: path, kind: "recording" } }));
+  const unlink = (clipId) => mutate(() => api(`/api/library/songs/${q(detail.id)}/clips/${clipId}`, { method: "DELETE" }));
+  const trash = (path) => {
+    if (!confirm(`Move ${path} to the trash?`)) return;
+    mutate(() => api(`/api/library/songs/${q(detail.id)}/files?path=${q(path)}`, { method: "DELETE" }));
+  };
+  function openEdit(path) {
+    try { localStorage.setItem(`ct.edit.source.${detail.name}`, path); } catch (_) { /* ignore */ }
+    document.querySelector('.tab-btn[data-tab="edit"]')?.click();
+  }
+
+  // ---------------- uploads ----------------
+  function upload(file, role, overwrite = false) {
+    const line = el("div", { textContent: `${file.name}: 0%` });
+    els.uploads.append(line);
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", `/api/library/songs/${q(detail.id)}/upload?role=${role}&filename=${q(file.name)}${overwrite ? "&overwrite=true" : ""}`);
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) line.textContent = `${file.name}: ${Math.round((e.loaded / e.total) * 100)}%`; };
+      xhr.onload = () => {
+        if (xhr.status === 409 && !overwrite && confirm(`${file.name} already exists. Replace it? (the old one goes to the trash)`)) {
+          line.remove();
+          return upload(file, role, true).then(resolve);
+        }
+        let msg = "done";
+        if (xhr.status >= 300) { try { msg = JSON.parse(xhr.responseText).detail; } catch (_) { msg = `error ${xhr.status}`; } line.style.color = "var(--accent-danger)"; }
+        line.textContent = `${file.name}: ${msg}`;
+        resolve();
+      };
+      xhr.onerror = () => { line.textContent = `${file.name}: network error`; line.style.color = "var(--accent-danger)"; resolve(); };
+      xhr.send(file);
+    });
+  }
+
+  async function uploadAll(files) {
+    if (!detail) return alert("Pick a song first.");
+    for (const f of files) {
+      const isAudio = /\.(wav|mp3|flac|m4a)$/i.test(f.name);
+      if (isAudio && detail.master && !confirm("This song already has a master. Replace it? (the old one goes to the trash)")) continue;
+      await upload(f, isAudio ? "master" : els.dropRole.value, isAudio && !!detail.master);
+    }
+    await loadLibrary();
+    setTimeout(() => els.uploads.replaceChildren(), 4000);
+  }
+
+  // ---------------- wiring ----------------
+  async function create() {
+    els.createNote.textContent = "";
+    try {
+      const d = await api("/api/library/songs", { method: "POST", body: { name: els.newName.value, release_text: els.newRelease.value } });
+      els.newName.value = "";
+      els.newRelease.value = "";
+      els.createNote.textContent = `Created "${d.name}". Drop its master and footage on the right.`;
+      await window.reloadSongs?.(d.name);
+      await loadLibrary();
+    } catch (e) {
+      els.createNote.textContent = e.message;
+    }
+  }
+
+  function setup() {
+    els.btnCreate.addEventListener("click", create);
+    els.newName.addEventListener("keydown", (e) => { if (e.key === "Enter") create(); });
+    els.btnPick.addEventListener("click", () => els.file.click());
+    els.file.addEventListener("change", () => { uploadAll([...els.file.files]); els.file.value = ""; });
+    ["dragenter", "dragover"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.remove("over"); }));
+    els.drop.addEventListener("drop", (e) => uploadAll([...e.dataTransfer.files]));
+    els.release.addEventListener("change", () => detail && mutate(() => api(`/api/library/songs/${q(detail.id)}`, { method: "PATCH", body: { release_text: els.release.value } })));
+    els.btnLyrics.addEventListener("click", async () => {
+      if (!detail) return;
+      try {
+        const r = await api(`/api/library/songs/${q(detail.id)}/lyrics`, { method: "PUT", body: { text: els.lyrics.value } });
+        els.lyricsNote.textContent = r.warning || `Saved: ${r.lines} lyric lines. Run Re-align in the Studio so the timings follow the new text.`;
+        await loadLibrary();
+      } catch (e) {
+        els.lyricsNote.textContent = e.message;
+      }
+    });
+    els.btnTrash.addEventListener("click", async () => {
+      if (!detail || !confirm(`Move the whole song "${detail.name}" to the trash?`)) return;
+      try {
+        await api(`/api/library/songs/${q(detail.id)}`, { method: "DELETE" });
+        await window.reloadSongs?.();
+      } catch (e) {
+        alert(e.message);
+      }
+      await loadLibrary();
+    });
+    document.addEventListener("ct:tab", (e) => {
+      if (e.detail === "songs") { started = true; loadLibrary(); } else els.player.pause();
+    });
+    document.addEventListener("ct:song", () => { if (window.ctActiveTab === "songs") loadLibrary(); });
+    document.addEventListener("ct:format", () => { if (started && window.ctActiveTab === "songs") loadLibrary(); });
+  }
+
+  // snippets.js restores the last tab before this file's listener exists
+  document.addEventListener("DOMContentLoaded", () => {
+    let last = "";
+    try { last = localStorage.getItem("ct.activeTab") || ""; } catch (_) { /* ignore */ }
+    if (last === "songs" && !started) { started = true; loadLibrary(); }
+  });
+  document.addEventListener("DOMContentLoaded", setup);
+})();

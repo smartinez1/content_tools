@@ -912,3 +912,37 @@ body {
 }
 .edit-crop { pointer-events: none; }
 .edit-video-wrap[hidden], .edit-crop[hidden] { display: none; }
+
+/* ---- Songs ---- */
+.songs-new { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 4px; }
+.songs-new .text-input { flex: 1 1 160px; }
+#songsCreateNote, .songs-pad { padding: 0 12px 8px; }
+.songs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; padding: 8px 12px 12px; }
+.song-card {
+  background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 8px;
+  padding: 10px; cursor: pointer; font-size: 12px;
+}
+.song-card.active { border-color: var(--accent-primary); }
+.song-card h4 { margin: 0 0 6px; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.song-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.song-chip { padding: 1px 6px; border-radius: 10px; font-size: 11px; background: rgba(255,255,255,0.06); color: var(--text-muted); }
+.song-chip.ok { background: rgba(80, 200, 120, 0.18); color: #7be0a0; }
+.song-chip.miss { background: rgba(255, 160, 60, 0.15); color: var(--accent-primary); }
+.songs-list { display: flex; flex-direction: column; gap: 4px; padding: 4px 12px 12px; }
+.songs-row {
+  display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center;
+  background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 6px; padding: 5px 8px; font-size: 12px;
+}
+.songs-row .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.songs-row .meta { color: var(--text-muted); font-size: 11px; }
+.songs-row .btns { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.songs-drop { border: 2px dashed var(--border-color); border-radius: 8px; padding: 12px; font-size: 12px; margin: 8px 0; }
+.songs-drop.over { border-color: var(--accent-primary); background: rgba(255,255,255,0.04); }
+.songs-role { width: auto; }
+.songs-uploads { margin-top: 6px; font-size: 11px; color: var(--text-muted); display: flex; flex-direction: column; gap: 2px; }
+.songs-player { width: 100%; max-height: 220px; background: #000; border-radius: 6px; }
+.songs-lyrics { width: 100%; min-height: 200px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px;
+  background: var(--bg-input); color: inherit; border: 1px solid var(--border-color); border-radius: 6px; padding: 8px; }
+.songs-layout [hidden] { display: none !important; }
+.songs-layout .lines-card { flex: none; }
+.studio-only[hidden] { display: none !important; }

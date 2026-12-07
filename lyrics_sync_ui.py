@@ -1046,7 +1046,15 @@ def start_render(payload: dict = Body(...)):
 # Mount web assets
 WEB_DIR = Path(__file__).resolve().parent / "web"
 if WEB_DIR.exists():
-    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+    class NoCacheStatic(StaticFiles):
+        """The UI files change with every update; make browsers revalidate instead of guessing."""
+
+        async def get_response(self, path, scope):
+            response = await super().get_response(path, scope)
+            response.headers["Cache-Control"] = "no-cache"
+            return response
+
+    app.mount("/static", NoCacheStatic(directory=str(WEB_DIR)), name="static")
 
 
 # ---------------------------------------------------------------------------

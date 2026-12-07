@@ -12,7 +12,7 @@
     result: $("editResult"), overlay: $("editOverlay"), reels: $("editReels"), safe: $("editSafe"),
     zoom: $("editZoom"), zoomVal: $("editZoomVal"), btnCenter: $("btnEditCenter"), btnShot: $("btnEditShot"),
     cropNote: $("editCropNote"),
-    master: $("editMaster"), btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
+    btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
     fadeIn: $("editFadeIn"), fadeOut: $("editFadeOut"),
     name: $("editName"), outDir: $("editOutDir"), btnExport: $("btnEditExport"),
     jobCard: $("editJobCard"), jobTitle: $("editJobTitle"), jobBar: $("editJobBar"),
@@ -80,7 +80,7 @@
       start: Number(els.start.value) || 0,
       end: Number(els.end.value) || 0,
       cx: st.cx, cy: st.cy, zoom: Number(els.zoom.value) || 1,
-      audio: mode, master: els.master.value || null,
+      audio: mode,
       fade_in: Number(els.fadeIn.value) || 0, fade_out: Number(els.fadeOut.value) || 0,
     };
   }
@@ -91,7 +91,7 @@
     try {
       const r = await fetch("/api/edit-frame", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: cur.path, t: els.video.currentTime || 0, ...settings() }),
+        body: JSON.stringify({ song: song(), path: cur.path, t: els.video.currentTime || 0, ...settings() }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
       const blob = await r.blob();
@@ -114,7 +114,7 @@
       cur.settings = settings();
       fetch("/api/edit-settings", {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: cur.path, settings: cur.settings }),
+        body: JSON.stringify({ song: song(), path: cur.path, settings: cur.settings }),
       }).catch(() => {});
     }, 500);
   }
@@ -126,30 +126,45 @@
   }
 
   // ---------------- loading ----------------
+  const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
+  let loadedFor = null;
+
   async function load() {
-    els.source.replaceChildren(new Option("Reading the recordings...", ""));
+    loadedFor = song();
+    if (!loadedFor) {
+      data = null;
+      els.source.replaceChildren(new Option("(pick a song first)", ""));
+      els.sourceNote.textContent = "Pick a song in the header.";
+      select(null);
+      return;
+    }
+    els.source.replaceChildren(new Option("Reading the footage...", ""));
     try {
-      const r = await fetch("/api/edit-sources");
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const r = await fetch(`/api/edit-sources?song=${encodeURIComponent(loadedFor)}`);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
       data = await r.json();
     } catch (e) {
       els.source.replaceChildren(new Option(`Could not load: ${e.message}`, ""));
       return;
     }
     els.outDir.textContent = data.output;
-    els.master.replaceChildren(new Option("(none)", ""), ...data.masters.map((m) => new Option(m.name, m.path)));
+    const masterRadio = document.querySelector('input[name="editAudio"][value="master"]');
+    if (masterRadio) {
+      masterRadio.disabled = !data.master;
+      if (!data.master && masterRadio.checked) document.querySelector('input[name="editAudio"][value="recording"]').checked = true;
+    }
     if (!data.sources.length) {
-      els.source.replaceChildren(new Option("(no recordings yet)", ""));
+      els.source.replaceChildren(new Option("(no footage yet)", ""));
       els.sourceNote.textContent =
-        `Copy your recordings (mp4, mov, mkv) into the "${data.folder}" folder of the project, then press Refresh. ` +
-        "Recording on Windows? Move the file over with a USB drive, AirDrop-style share or a network folder.";
+        `No editable footage in "${data.folder}". Open the Songs tab to drop a recording onto this song, ` +
+        `or assign one from the inbox ("${data.inbox}").`;
       select(null);
       return;
     }
-    els.sourceNote.textContent = `${data.sources.length} recording(s) in "${data.folder}".`;
-    els.source.replaceChildren(...data.sources.map((s) => new Option(s.name, s.path)));
+    els.sourceNote.textContent = `${data.sources.length} video(s) in this song's footage.`;
+    els.source.replaceChildren(...data.sources.map((s) => new Option(s.label || s.name, s.path)));
     let want = "";
-    try { want = localStorage.getItem(SOURCE_KEY) || ""; } catch (_) { /* ignore */ }
+    try { want = localStorage.getItem(`${SOURCE_KEY}.${loadedFor}`) || ""; } catch (_) { /* ignore */ }
     const pick = data.sources.find((s) => s.path === want) || data.sources[0];
     els.source.value = pick.path;
     select(pick);
@@ -163,7 +178,7 @@
     els.noVideo.hidden = true;
     els.wrap.hidden = !src;
     if (!src) { els.info.textContent = "Pick a recording on the right."; els.video.removeAttribute("src"); drawOverlay(); return; }
-    try { localStorage.setItem(SOURCE_KEY, src.path); } catch (_) { /* ignore */ }
+    try { localStorage.setItem(`${SOURCE_KEY}.${song()}`, src.path); } catch (_) { /* ignore */ }
     const sv = src.settings || {};
     st = { cx: sv.cx ?? 0.5, cy: sv.cy ?? 0.5 };
     els.zoom.value = sv.zoom ?? 1;
@@ -173,8 +188,7 @@
     els.fadeOut.value = sv.fade_out ?? 0;
     const radio = document.querySelector(`input[name="editAudio"][value="${sv.audio || "recording"}"]`);
     if (radio) radio.checked = true;
-    els.master.value = sv.master || guessMaster(src.name);
-    els.name.value = `${src.name.replace(/\.[^.]+$/, "")} - edit`;
+        els.name.value = `${src.name.replace(/\.[^.]+$/, "")} - edit`;
     els.info.textContent = `${src.width}x${src.height} @ ${src.fps} fps, ${src.duration.toFixed(1)} s, ${src.size_mb} MB` +
       (src.has_audio ? "" : ", no sound");
     if (src.playable) {
@@ -188,13 +202,6 @@
     }
     drawCrop();
     updateLength();
-  }
-
-  const norm = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  function guessMaster(name) {
-    const n = norm(name);
-    const hit = (data?.masters || []).find((m) => n.includes(norm(m.name.replace(/\.wav$/i, ""))));
-    return hit ? hit.path : "";
   }
 
   // ---------------- interactions ----------------
@@ -239,7 +246,7 @@
     els.btnProxy.textContent = "Preparing...";
     try {
       const r = await fetch("/api/edit-proxy", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: cur.path }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ song: song(), path: cur.path }),
       });
       const { job_id } = await r.json();
       const t = setInterval(async () => {
@@ -265,13 +272,13 @@
   }
 
   async function match() {
-    if (!cur || !els.master.value) { els.matchNote.textContent = "Pick a song master first."; return; }
+    if (!cur || !data?.master) { els.matchNote.textContent = "This song has no master audio yet (add it in the Songs tab)."; return; }
     els.btnMatch.disabled = true;
     els.matchNote.textContent = "Searching the whole master...";
     try {
       const r = await fetch("/api/edit-match", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: cur.path, master: els.master.value, at: Number(els.start.value) || 0 }),
+        body: JSON.stringify({ song: song(), path: cur.path, at: Number(els.start.value) || 0 }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
@@ -290,7 +297,7 @@
   // ---------------- export ----------------
   async function exportNow() {
     if (!cur) return;
-    if (audioMode() === "master" && !els.master.value) { els.jobCard.style.display = ""; els.jobMessage.textContent = "Pick a song master or use the recording's sound."; return; }
+    if (audioMode() === "master" && !data?.master) { els.jobCard.style.display = ""; els.jobMessage.textContent = "This song has no master audio: use the recording's sound."; return; }
     els.btnExport.disabled = true;
     els.jobCard.style.display = "";
     els.jobBar.style.width = "3%";
@@ -299,7 +306,7 @@
     try {
       const r = await fetch("/api/edit-export", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: cur.path, name: els.name.value, settings: settings() }),
+        body: JSON.stringify({ song: song(), path: cur.path, name: els.name.value, settings: settings() }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
@@ -346,7 +353,7 @@
     els.btnCenter.addEventListener("click", () => { st = { cx: 0.5, cy: 0.5 }; changed(); });
     els.btnShot.addEventListener("click", shot);
     [els.reels, els.safe].forEach((c) => c.addEventListener("change", drawOverlay));
-    [els.start, els.end, els.fadeIn, els.fadeOut, els.master].forEach((c) => c.addEventListener("change", changed));
+    [els.start, els.end, els.fadeIn, els.fadeOut].forEach((c) => c.addEventListener("change", changed));
     document.querySelectorAll('input[name="editAudio"]').forEach((r) => r.addEventListener("change", saveSoon));
     els.btnIn.addEventListener("click", () => { els.start.value = els.video.currentTime.toFixed(2); changed(); });
     els.btnOut.addEventListener("click", () => { els.end.value = els.video.currentTime.toFixed(2); changed(); });
@@ -364,7 +371,14 @@
 
   document.addEventListener("ct:tab", (e) => {
     if (e.detail !== "edit") { els.video.pause(); return; }
-    if (!started) { started = true; load(); }
+    if (!started || loadedFor !== song()) { started = true; load(); }
+  });
+  document.addEventListener("ct:song", () => { if (window.ctActiveTab === "edit") load(); });
+  // snippets.js restores the last tab before this file's listener exists
+  document.addEventListener("DOMContentLoaded", () => {
+    let last = "";
+    try { last = localStorage.getItem("ct.activeTab") || ""; } catch (_) { /* ignore */ }
+    if (last === "edit" && !started) { started = true; load(); }
   });
   document.addEventListener("DOMContentLoaded", setup);
 })();
