@@ -254,8 +254,8 @@ class Library:
 
     def get(self, song_id: str | None) -> Song | None:
         """The song with this id, or by name/alias (case-insensitive); never leaves ``songs/``."""
-        if not song_id:
-            return None
+        if not song_id or Path(song_id).name != song_id:
+            return None  # names never contain a path separator
         direct = self.songs_dir / Path(song_id).name
         if direct.is_dir() and not Path(song_id).name.startswith("."):
             return Song(direct)

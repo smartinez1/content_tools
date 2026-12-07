@@ -62,7 +62,8 @@
     if (stitchLayout) stitchLayout.hidden = !stitch;
     // tabs added later (edit.js, ...) declare their layout with data-tab-layout="<tab>"
     document.querySelectorAll("[data-tab-layout]").forEach((n) => { n.hidden = n.dataset.tabLayout !== name; });
-    if (els.songBar) els.songBar.hidden = name !== "studio";
+    document.querySelectorAll(".studio-only").forEach((n) => { n.hidden = name !== "studio"; });
+    window.ctActiveTab = name;
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     try { localStorage.setItem(TAB_KEY, name); } catch (_) { /* ignore */ }
     if (name !== "studio") {

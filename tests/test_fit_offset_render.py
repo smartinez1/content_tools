@@ -1,6 +1,5 @@
 """Tests for the global time offset, whole-word line fitting, the noise knob and safe renders."""
 
-import json
 import re
 import sys
 import tempfile
@@ -180,6 +179,8 @@ class TestNoiseKnob(unittest.TestCase):
         self.assertLess(float(np.std(low.astype(float))), float(np.std(high.astype(float))))
 
 
+from tests.helpers import add_song, use_project  # noqa: E402
+
 try:
     from fastapi.testclient import TestClient
 
@@ -195,9 +196,16 @@ class TestRenderIsSafe(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
-        (self.dir / "song - Compose.mp4").write_bytes(b"src")
-        (self.dir / "song - lyrics.json").write_text(json.dumps([line("hello world", 1, 3)]), encoding="utf-8")
+        root = Path(self.tmp.name)
+        stop = use_project(root)
+        self.addCleanup(stop)
+        song = add_song(root, "song", timings=[line("hello world", 1, 3)])
+        (song.footage_dir).mkdir(exist_ok=True)
+        (song.footage_dir / "song - Compose.mp4").write_bytes(b"src")
+        song.data["compose"]["mobile"] = "footage/song - Compose.mp4"
+        song.save()
+        self.dir = song.exports_dir("mobile")
+        self.dir.mkdir(parents=True)
         self.final = self.dir / "song - lyrics.mp4"
         self.final.write_bytes(b"PREVIOUS EXPORT")
 
@@ -207,7 +215,7 @@ class TestRenderIsSafe(unittest.TestCase):
                 fn()
 
         for target, value in {
-            "VIDEO_DIR": self.dir, "executor": Inline(),
+            "executor": Inline(),
             "get_duration": lambda p: 10.0, "find_ffmpeg": lambda: "ffmpeg",
         }.items():
             patcher = mock.patch.object(lyrics_sync_ui, target, value)

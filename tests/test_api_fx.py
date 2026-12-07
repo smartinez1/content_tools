@@ -2,7 +2,6 @@
 
 import io
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,13 +10,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from helpers import add_song, use_project
+
 try:
     import cv2
     import numpy as np
     from fastapi.testclient import TestClient
 
     import lyrics_sync_ui
-    from video_fx import AestheticConfig, find_ffmpeg
+    from video_fx import AestheticConfig
 except Exception:  # fastapi/httpx or heavy deps not installed
     TestClient = None
 
@@ -27,18 +28,16 @@ class TestAlignValidation(unittest.TestCase):
     def test_missing_video_is_reported_up_front_and_precisely(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "lyrics").mkdir()
-            (root / "lyrics" / "song.txt").write_text("[Verse]\nhola\n", encoding="utf-8")
-            with mock.patch.object(lyrics_sync_ui, "VIDEO_DIR", root / "sm_content"), \
-                    mock.patch.object(lyrics_sync_ui, "LYRICS_DIR", root / "lyrics"), \
-                    mock.patch.object(lyrics_sync_ui, "AUDIO_DIR", root / "wav_files"), \
-                    mock.patch.object(lyrics_sync_ui, "PROJECT_ROOT", root):
+            add_song(root, "song", lyrics="[Verse]\nhola\n")
+            stop = use_project(root)
+            try:
                 res = TestClient(lyrics_sync_ui.app).post("/api/align", json={"song_name": "song"})
+            finally:
+                stop()
         self.assertEqual(res.status_code, 422)
         detail = res.json()["detail"]
-        self.assertIn("source video not found", detail)
-        self.assertIn("Compose.mp4", detail)
-        self.assertNotIn("lyrics file not found", detail)
+        self.assertIn("video (add one in the Songs tab)", detail)
+        self.assertNotIn("no lyrics yet", detail)
 
 
 @unittest.skipIf(TestClient is None, "fastapi test client not available")
@@ -66,9 +65,9 @@ class TestPresets(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        patcher = mock.patch.object(lyrics_sync_ui, "PRESETS_FILE", Path(self.tmp.name) / "cfg" / "presets.json")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.root = Path(self.tmp.name)
+        self.addCleanup(use_project(self.root))
+        self.presets = self.root / ".content_tools" / "presets.json"
         self.client = TestClient(lyrics_sync_ui.app)
 
     def test_defaults_include_style_presets_and_fx_looks(self):
@@ -88,7 +87,7 @@ class TestPresets(unittest.TestCase):
         self.assertEqual(saved["aesthetics"]["ca_shift_px"], 12)  # clamped to the schema range
 
     def test_legacy_flat_preset_file_still_loads_as_style_only(self):
-        path = lyrics_sync_ui.PRESETS_FILE
+        path = self.presets
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"old": {"font_size": 40, "bold": False}}), encoding="utf-8")
         old = self.client.get("/api/presets").json()["old"]
@@ -108,11 +107,11 @@ class TestPresets(unittest.TestCase):
             self.client.post("/api/presets/mine/rename", json={"new_name": "FX · Subtle"}).status_code, 400
         )
         # only user presets are written to disk
-        stored = json.loads(lyrics_sync_ui.PRESETS_FILE.read_text(encoding="utf-8"))
+        stored = json.loads(self.presets.read_text(encoding="utf-8"))
         self.assertEqual(list(stored), ["mine"])
 
     def test_old_file_copies_of_builtins_are_ignored(self):
-        path = lyrics_sync_ui.PRESETS_FILE
+        path = self.presets
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({
             "Narrow Blocky Column": {"style": {"font_size": 99}, "aesthetics": None},
@@ -149,6 +148,8 @@ class TestPresets(unittest.TestCase):
         self.assertEqual(self.client.post("/api/presets/" + "x" * 81, json={"style": {}}).status_code, 400)
 
     def test_song_offset_is_saved_per_song_and_clamped(self):
+        add_song(self.root, "my song")
+        add_song(self.root, "other")
         url = "/api/song-settings/my song"
         self.assertEqual(self.client.get(url).json(), {"time_offset": 0.0})
         self.assertEqual(self.client.put(url, json={"time_offset": 1.234}).json(), {"time_offset": 1.23})
@@ -157,8 +158,8 @@ class TestPresets(unittest.TestCase):
         self.assertEqual(self.client.put(url, json={"time_offset": 99}).json(), {"time_offset": 5.0})
         self.assertEqual(self.client.put(url, json={"time_offset": "x"}).status_code, 400)
         self.client.put(url, json={"time_offset": 0})
-        stored = json.loads((lyrics_sync_ui.PRESETS_FILE.parent / "song_settings.json").read_text())
-        self.assertEqual(stored, {})  # zero removes the entry
+        self.assertEqual(self.client.get(url).json(), {"time_offset": 0.0})
+        self.assertEqual(self.client.get("/api/song-settings/ghost").status_code, 404)
 
     def test_legacy_flat_body_is_accepted(self):
         self.assertEqual(self.client.post("/api/presets/flat", json={"font_size": 44}).status_code, 200)
@@ -172,25 +173,14 @@ class TestFxFrameEndpoint(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.tmp.name)
-        subprocess.run(
-            [
-                find_ffmpeg(), "-hide_banner", "-v", "error", "-y",
-                "-f", "lavfi", "-i", "testsrc=size=160x240:rate=15:duration=2",
-                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=2",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-                str(cls.dir / "song - Compose.mp4"),
-            ],
-            check=True,
-        )
+        add_song(cls.dir, "song", compose={"mobile": "160x240"})
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def setUp(self):
-        patcher = mock.patch.object(lyrics_sync_ui, "VIDEO_DIR", self.dir)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.addCleanup(use_project(self.dir))
         self.client = TestClient(lyrics_sync_ui.app)
 
     def _frame(self, aesthetics):
@@ -289,7 +279,7 @@ class TestPrunePreviews(unittest.TestCase):
                     f.write_bytes(b"x")
                     os.utime(f, (1000 + i, 1000 + i))
             (folder / "my notes.mp4").write_bytes(b"keep me")
-            with mock.patch.object(lyrics_sync_ui, "PREVIEWS_DIR", folder):
+            with mock.patch.object(lyrics_sync_ui, "previews_dir", return_value=folder):
                 lyrics_sync_ui.prune_previews(keep=3)
             left = sorted(p.name for p in folder.iterdir())
             self.assertIn("my notes.mp4", left)

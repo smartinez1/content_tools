@@ -6,7 +6,6 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 
@@ -14,7 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import cv2  # noqa: E402
 
+import library  # noqa: E402
 from lyrics_sync import estimate_offset, find_ffmpeg, video_encode_args  # noqa: E402
+from tests.helpers import add_song, use_project  # noqa: E402
 from video_fx import AestheticConfig, build_fx_context, scale_fx_pixels  # noqa: E402
 
 try:
@@ -145,36 +146,30 @@ class TestYoutubeApi(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
-        (cls.root / "sm_content" / "youtube").mkdir(parents=True)
+        song = add_song(cls.root, "song")
         noise = "anoisesrc=d=12:c=pink:r=22050:seed=3"
-        for rel, size, delay in (("sm_content/song - Compose.mp4", "108x192", 0),
-                                 ("sm_content/youtube/song - Compose.mp4", "192x108", 1234)):
+        for fmt, rel, size, delay in (("mobile", "footage/song - Compose.mp4", "108x192", 0),
+                                      ("youtube", "footage/song - Compose 4K.mp4", "192x108", 1234)):
             audio = noise + (f",adelay={delay}|{delay}" if delay else "")
+            (song.folder / rel).parent.mkdir(exist_ok=True)
             ffmpeg("-f", "lavfi", "-i", f"testsrc=size={size}:rate=15:duration=12",
                    "-f", "lavfi", "-i", audio,
-                   "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(cls.root / rel))
-            if delay:
-                continue
-        for fmt_dir in ("sm_content", "sm_content/youtube"):
-            (cls.root / fmt_dir / "song - lyrics.mp4").write_bytes(
-                (cls.root / fmt_dir / "song - Compose.mp4").read_bytes()
-            )
+                   "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(song.folder / rel))
+            song.data["compose"][fmt] = rel
+            out = song.exports_dir(fmt)
+            out.mkdir(parents=True)
+            (out / "song - lyrics.mp4").write_bytes((song.folder / rel).read_bytes())
+        song.save()
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def setUp(self):
-        for name, value in (
-            ("PROJECT_ROOT", self.root),
-            ("VIDEO_DIR", self.root / "sm_content"),
-            ("PRESETS_FILE", self.root / "cfg" / "presets.json"),
-        ):
-            patcher = mock.patch.object(lyrics_sync_ui, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        (self.root / "cfg").mkdir(exist_ok=True)
-        (self.root / "cfg" / "song_settings.json").unlink(missing_ok=True)
+        self.addCleanup(use_project(self.root))
+        song = library.Song(self.root / "songs" / "song")  # a clean slate of settings for every test
+        song.data["formats"] = {}
+        song.save()
         self.client = TestClient(lyrics_sync_ui.app)
 
     def test_detect_offset_between_mobile_and_youtube(self):

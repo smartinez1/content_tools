@@ -1,4 +1,4 @@
-"""Studio asset discovery: songs, snippet sources and the end-card logo."""
+"""Studio asset discovery: songs and snippet sources from the library, and the end-card logo."""
 
 import sys
 import tempfile
@@ -8,120 +8,81 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from helpers import add_song, use_project
+
 import lyrics_sync_ui as ui
 
 
-class TestSongScan(unittest.TestCase):
+class LibraryCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.lyrics = self.root / "lyrics"
-        self.audio = self.root / "wav_files"
-        self.video = self.root / "sm_content"
-        for d in (self.lyrics, self.audio, self.video):
-            d.mkdir()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(use_project(self.root))
 
-        (self.lyrics / "song.txt").write_text("dummy", encoding="utf-8")
-        (self.lyrics / "other.txt").write_text("dummy", encoding="utf-8")
-        (self.lyrics / "Untitled.jpg").write_bytes(b"")
-        (self.video / "song - Compose.mp4").write_bytes(b"")
-        (self.video / "song - lyrics.mp4").write_bytes(b"")
-        (self.video / "song - snippet 00m01.00s-00m31.00s.mp4").write_bytes(b"")
-        (self.video / "other - Compose.mp4").write_bytes(b"")
 
-        self.patchers = [
-            mock.patch.object(ui, "PROJECT_ROOT", self.root),
-            mock.patch.object(ui, "LYRICS_DIR", self.lyrics),
-            mock.patch.object(ui, "AUDIO_DIR", self.audio),
-            mock.patch.object(ui, "VIDEO_DIR", self.video),
-        ]
-        for patcher in self.patchers:
-            patcher.start()
+class TestSongList(LibraryCase):
+    def setUp(self):
+        super().setUp()
+        add_song(self.root, "song", lyrics="[Verse]\nhola\n", master=True, compose={"mobile": "108x192"},
+                 lyric_videos={"mobile": "108x192"}, timings=[{"text": "hola", "start": 0, "end": 1, "words": []}])
+        add_song(self.root, "other", compose={"mobile": "108x192"})
+        # stray files in the root or in the songs folder are not songs
+        (self.root / "Untitled.jpg").write_bytes(b"")
+        (self.root / "songs" / "notes.txt").write_text("x")
 
-    def tearDown(self):
-        for patcher in reversed(self.patchers):
-            patcher.stop()
-        self.tmp.cleanup()
-
-    def test_snippet_outputs_and_stray_images_are_not_songs(self):
+    def test_a_song_is_listed_iff_its_folder_exists(self):
         names = [s["name"] for s in ui.get_songs()["songs"]]
         self.assertEqual(names, ["other", "song"])
 
-    def test_source_video_ignores_snippets_and_lyrics_render(self):
+    def test_paths_follow_song_json(self):
         songs = {s["name"]: s for s in ui.get_songs()["songs"]}
         song = songs["song"]
         self.assertEqual(Path(song["video_path"]).name, "song - Compose.mp4")
         self.assertEqual(Path(song["rendered_path"]).name, "song - lyrics.mp4")
+        self.assertEqual(Path(song["lyrics_path"]).name, "song.txt")
+        self.assertEqual(Path(song["wav_path"]).name, "song.wav")
+        self.assertTrue(song["has_timings"])
+        self.assertTrue(song["ready_to_preview"])
 
     def test_compose_video_is_not_reported_as_rendered(self):
-        songs = {s["name"]: s for s in ui.get_songs()["songs"]}
-        self.assertIsNone(songs["other"]["rendered_path"])
-        self.assertFalse(songs["other"]["has_timings"])
+        other = {s["name"]: s for s in ui.get_songs()["songs"]}["other"]
+        self.assertIsNone(other["rendered_path"])
+        self.assertFalse(other["has_timings"])
+        self.assertFalse(other["ready_to_preview"])  # no lyrics yet
+
+    def test_formats_see_their_own_video(self):
+        add_song(self.root, "wide", compose={"youtube": "192x108"})
+        songs = {s["name"]: s for s in ui.get_songs("youtube")["songs"]}
+        self.assertEqual(Path(songs["wide"]["video_path"]).name, "wide - Compose 4K.mp4")
+        self.assertIsNone(songs["song"]["video_path"])
+        mobile = {s["name"]: s for s in ui.get_songs()["songs"]}
+        self.assertIsNone(mobile["wide"]["video_path"])
+
+    def test_song_json_pointing_at_a_missing_file_reports_none(self):
+        song = ui.lib().get("other")
+        song.data["compose"]["mobile"] = "footage/gone.mp4"
+        song.save()
+        other = {s["name"]: s for s in ui.get_songs()["songs"]}["other"]
+        self.assertIsNone(other["video_path"])
 
 
-class TestAliasDedupe(unittest.TestCase):
+class TestSnippetSources(LibraryCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.lyrics = self.root / "lyrics"
-        self.audio = self.root / "wav_files"
-        self.video = self.root / "sm_content"
-        for d in (self.lyrics, self.audio, self.video):
-            d.mkdir()
-
-        # Misspelled lyric file, correctly spelled audio/video: one song, not two.
-        (self.lyrics / "rudio blanco.txt").write_text("dummy", encoding="utf-8")
-        (self.audio / "ruido blanco.wav").write_bytes(b"")
-        (self.video / "ruido blanco - Compose.mp4").write_bytes(b"")
-        (self.video / "ruido blanco - lyrics.mp4").write_bytes(b"")
-
-        self.patchers = [
-            mock.patch.object(ui, "PROJECT_ROOT", self.root),
-            mock.patch.object(ui, "LYRICS_DIR", self.lyrics),
-            mock.patch.object(ui, "AUDIO_DIR", self.audio),
-            mock.patch.object(ui, "VIDEO_DIR", self.video),
-        ]
-        for patcher in self.patchers:
-            patcher.start()
-
-    def tearDown(self):
-        for patcher in reversed(self.patchers):
-            patcher.stop()
-        self.tmp.cleanup()
-
-    def test_misspelled_lyrics_file_does_not_create_a_second_song(self):
-        songs = ui.get_songs()["songs"]
-        self.assertEqual([s["name"] for s in songs], ["ruido blanco"])
-        song = songs[0]
-        self.assertEqual(Path(song["lyrics_path"]).name, "rudio blanco.txt")
-        self.assertEqual(Path(song["video_path"]).name, "ruido blanco - Compose.mp4")
-        self.assertEqual(Path(song["rendered_path"]).name, "ruido blanco - lyrics.mp4")
-
-
-class TestSnippetSources(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.video = Path(self.tmp.name) / "sm_content"
-        self.video.mkdir()
-        (self.video / "song - lyrics.mp4").write_bytes(b"")
-        (self.video / "other - Compose.mp4").write_bytes(b"")
-        (self.video / "song - snippet 00m01.00s-00m31.00s.mp4").write_bytes(b"")
-        self.patchers = [
-            mock.patch.object(ui, "VIDEO_DIR", self.video),
-            mock.patch.object(ui, "get_duration", return_value=42.0),
-        ]
-        for patcher in self.patchers:
-            patcher.start()
-
-    def tearDown(self):
-        for patcher in reversed(self.patchers):
-            patcher.stop()
-        self.tmp.cleanup()
+        super().setUp()
+        add_song(self.root, "song", lyric_videos={"mobile": "108x192"})
+        add_song(self.root, "other", compose={"mobile": "108x192"})
+        patcher = mock.patch.object(ui, "get_duration", return_value=42.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_only_rendered_lyric_videos_are_sources(self):
         data = ui.snippet_sources()
         self.assertEqual([s["name"] for s in data["songs"]], ["song"])
         self.assertEqual(data["songs"][0]["duration"], 42.0)
+
+    def test_sources_follow_the_format(self):
+        self.assertEqual(ui.snippet_sources("youtube")["songs"], [])
 
 
 class TestDefaultLogo(unittest.TestCase):

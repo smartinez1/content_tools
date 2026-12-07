@@ -1,7 +1,5 @@
 """Output formats: mobile 9:16 (sm_content/) and YouTube 16:9 (sm_content/youtube/)."""
 
-import json
-import subprocess
 import sys
 import tempfile
 import time
@@ -18,12 +16,13 @@ from lyrics_sync import (  # noqa: E402
     parse_safe_area,
     safe_area_style,
 )
+from tests.helpers import DEFAULT_LINES as LINES  # noqa: E402
+from tests.helpers import add_song, use_project  # noqa: E402
 
 try:
     from fastapi.testclient import TestClient
 
     import lyrics_sync_ui
-    from lyrics_sync import find_ffmpeg
 except Exception:  # fastapi/httpx or heavy deps not installed
     TestClient = None
 
@@ -56,45 +55,17 @@ class TestFormatApi(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
-        (cls.root / "sm_content" / "youtube").mkdir(parents=True)
-        (cls.root / "lyrics").mkdir()
-        (cls.root / "lyrics" / "song.txt").write_text("[Verse]\nhola\n", encoding="utf-8")
-        (cls.root / "oto_generated_clips" / "joined").mkdir(parents=True)
-        for rel, size in (("sm_content/song - Compose.mp4", "108x192"),
-                          ("sm_content/youtube/song - Compose.mp4", "192x108"),
-                          ("sm_content/youtube/only yt - Compose.mp4", "192x108"),
-                          # the Stitch tab's joined folder: the YouTube format also looks here
-                          ("oto_generated_clips/joined/only joined - Compose.mp4", "192x108"),
-                          ("oto_generated_clips/joined/song - Compose.mp4", "320x180"),
-                          ("oto_generated_clips/joined/part only - Compose.part.mp4", "192x108")):
-            subprocess.run(
-                [find_ffmpeg(), "-hide_banner", "-v", "error", "-y",
-                 "-f", "lavfi", "-i", f"testsrc=size={size}:rate=15:duration=2",
-                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=2",
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-                 str(cls.root / rel)],
-                check=True,
-            )
-        lines = [{"text": "hola", "start": 0.2, "end": 1.5,
-                  "words": [{"text": "hola", "start": 0.2, "end": 1.5}]}]
-        (cls.root / "sm_content" / "song - lyrics.json").write_text(json.dumps(lines), encoding="utf-8")
+        add_song(cls.root, "song", lyrics="[Verse]\nhola\n",
+                 compose={"mobile": "108x192", "youtube": "192x108"}, timings=LINES)
+        add_song(cls.root, "only yt", compose={"youtube": "192x108"}, timings=LINES)
+        add_song(cls.root, "only mobile", compose={"mobile": "108x192"}, timings=LINES)
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def setUp(self):
-        for name, value in (
-            ("PROJECT_ROOT", self.root),
-            ("VIDEO_DIR", self.root / "sm_content"),
-            ("LYRICS_DIR", self.root / "lyrics"),
-            ("AUDIO_DIR", self.root / "wav_files"),
-            ("PREVIEWS_DIR", self.root / "sm_content" / "previews"),
-        ):
-            patcher = mock.patch.object(lyrics_sync_ui, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        (self.root / "sm_content" / "previews").mkdir(exist_ok=True)
+        self.addCleanup(use_project(self.root))
         self.client = TestClient(lyrics_sync_ui.app)
 
     def test_formats_endpoint(self):
@@ -110,43 +81,31 @@ class TestFormatApi(unittest.TestCase):
         mobile = {s["name"]: s for s in self.client.get("/api/songs").json()["songs"]}
         yt = {s["name"]: s for s in self.client.get("/api/songs?format=youtube").json()["songs"]}
         self.assertIn("song", mobile)
-        self.assertNotIn("only yt", mobile)  # a YouTube-only Compose does not leak into mobile
-        self.assertIn("only yt", yt)
-        self.assertIn("youtube", yt["song"]["video_path"])
+        self.assertIsNone(mobile["only yt"]["video_path"])  # a YouTube-only version does not leak into mobile
+        self.assertIsNone(yt["only mobile"]["video_path"])
+        self.assertIn("Compose 4K", yt["only yt"]["video_path"])
+        self.assertIn("Compose 4K", yt["song"]["video_path"])
+        self.assertNotIn("Compose 4K", mobile["song"]["video_path"])
         self.assertTrue(yt["song"]["has_timings"])  # lyric timings are shared between formats
         self.assertEqual(self.client.get("/api/songs?format=tiktok").status_code, 400)
 
-    def test_youtube_also_finds_the_joined_folder(self):
-        yt = {s["name"]: s for s in self.client.get("/api/songs?format=youtube").json()["songs"]}
-        mobile = {s["name"]: s for s in self.client.get("/api/songs").json()["songs"]}
-        self.assertIn("joined", yt["only joined"]["video_path"])
-        self.assertNotIn("only joined", mobile)  # mobile never looks there
-        # the format's own folder wins over joined/
-        self.assertIn("youtube", yt["song"]["video_path"])
-        self.assertNotIn("joined", yt["song"]["video_path"])
-        # a join that is still being written (.part.mp4) is not a source
-        self.assertNotIn("part only", yt)
-        self.assertEqual(self.client.get("/api/video/source/only joined?format=youtube").status_code, 200)
-        self.assertEqual(self.client.get("/api/video/source/only joined").status_code, 404)
+    def test_each_format_streams_its_own_version(self):
+        self.assertEqual(self.client.get("/api/video/source/only mobile?format=youtube").status_code, 404)
+        self.assertEqual(self.client.get("/api/video/source/only mobile").status_code, 200)
+        self.assertEqual(self.client.get("/api/video/source/ghost").status_code, 404)
 
-    def test_joined_video_works_in_the_editing_endpoints(self):
-        import cv2
-        import numpy as np
-
-        res = self.client.post("/api/fx-frame", json={
-            "song_name": "only joined", "time_sec": 1.0, "format": "youtube", "apply_fx": False})
-        self.assertEqual(res.status_code, 200, res.text)
-        img = cv2.imdecode(np.frombuffer(res.content, np.uint8), cv2.IMREAD_COLOR)
-        self.assertEqual(img.shape[:2], (108, 192))
-        res = self.client.post("/api/fx-frame", json={"song_name": "only joined", "time_sec": 1.0})
-        self.assertEqual(res.status_code, 404)  # mobile has no such video
-        res = self.client.post("/api/fx-clip", json={"song_name": "ghost", "format": "youtube"})
+    def test_editing_endpoints_report_a_missing_version(self):
+        res = self.client.post("/api/fx-frame", json={"song_name": "only mobile", "time_sec": 1.0, "format": "youtube"})
+        self.assertEqual(res.status_code, 404)  # no YouTube version
+        res = self.client.post("/api/fx-clip", json={"song_name": "only mobile", "format": "youtube"})
         self.assertEqual(res.status_code, 404)
-        self.assertIn("joined", res.json()["detail"])  # tells where it looks
+        self.assertIn("Songs tab", res.json()["detail"])  # tells where to add it
 
     def test_source_video_comes_from_the_formats_folder(self):
         self.assertEqual(self.client.get("/api/video/source/only yt").status_code, 404)
         self.assertEqual(self.client.get("/api/video/source/only yt?format=youtube").status_code, 200)
+        video = self.client.get("/api/songs?format=youtube").json()["songs"]
+        self.assertTrue(any(Path(x["video_path"]).parent.name == "footage" for x in video if x["video_path"]))
 
     def test_fx_frame_uses_the_youtube_video(self):
         import cv2
@@ -187,30 +146,21 @@ class TestFormatApi(unittest.TestCase):
         mobile = self._render({"safe_area": False})
         self.assertIn("PlayResX: 1080", mobile["ass"])
         self.assertIn("PlayResY: 1920", mobile["ass"])
-        self.assertTrue((self.root / "sm_content" / "song - lyrics.mp4").is_file())
+        self.assertTrue((self.root / "songs" / "song" / "exports" / "mobile" / "song - lyrics.mp4").is_file())
 
         yt = self._render({"format": "youtube", "safe_area": False})
         self.assertIn("PlayResX: 1920", yt["ass"])
         self.assertIn("PlayResY: 1080", yt["ass"])
-        self.assertEqual(yt["video"].parent.name, "youtube")
-        self.assertTrue((self.root / "sm_content" / "youtube" / "song - lyrics.mp4").is_file())
+        self.assertIn("Compose 4K", yt["video"].name)  # the YouTube version is the source
+        self.assertTrue((self.root / "songs" / "song" / "exports" / "youtube" / "song - lyrics.mp4").is_file())
 
     def test_first_render_creates_the_formats_output_folder(self):
-        fresh = self.root / "sm_content" / "fresh_yt"  # does not exist yet, like sm_content/youtube/ at first
-        shutil_rmtree = __import__("shutil").rmtree
-        self.addCleanup(shutil_rmtree, fresh, True)
-        (self.root / "sm_content" / "only joined - lyrics.json").write_text(
-            (self.root / "sm_content" / "song - lyrics.json").read_text(encoding="utf-8"), encoding="utf-8"
-        )
-        self.addCleanup((self.root / "sm_content" / "only joined - lyrics.json").unlink, missing_ok=True)
-        real = lyrics_sync_ui.video_dir
-        with mock.patch.object(lyrics_sync_ui, "video_dir", lambda fmt="mobile": fresh if fmt == "youtube" else real(fmt)):
-            self.assertFalse(fresh.exists())
-            seen = self._render({"format": "youtube", "safe_area": False}, song="only joined")
+        folder = self.root / "songs" / "only yt" / "exports" / "youtube"
+        self.assertFalse(folder.exists())  # like exports/youtube/ before the first YouTube render
+        seen = self._render({"format": "youtube", "safe_area": False}, song="only yt")
         self.assertIn("PlayResX: 1920", seen["ass"])
-        self.assertTrue((fresh / "only joined - lyrics.mp4").is_file())
-        self.assertTrue((fresh / "only joined - lyrics.ass").is_file())
-        self.assertEqual(seen["video"].parent.name, "joined")  # source came from the joined folder
+        self.assertTrue((folder / "only yt - lyrics.mp4").is_file())
+        self.assertTrue((folder / "only yt - lyrics.ass").is_file())
 
     def test_safe_area_moves_the_captions_in_the_burned_ass(self):
         def margin_v(ass):

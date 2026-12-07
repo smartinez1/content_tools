@@ -702,25 +702,37 @@ async function loadSongs() {
     data.songs.forEach((s) => {
       const opt = document.createElement("option");
       opt.value = s.name;
-      opt.textContent = s.name + (s.video_path ? "" : " (No video)");
-      opt.disabled = !s.video_path;
+      // every tab shares this picker, so songs without a video for this format stay selectable
+      opt.textContent = s.name + (s.video_path ? "" : " (no video for this format)");
+      opt.dataset.hasVideo = s.video_path ? "1" : "";
       songSelect.appendChild(opt);
     });
 
-    // keep the current song when the new format has it, otherwise the first playable one
-    const pick = data.songs.find((s) => s.name === currentSong && s.video_path) || data.songs.find((s) => s.video_path);
+    // keep the current song when the library still has it, otherwise the saved one or the first
+    let saved = "";
+    try { saved = localStorage.getItem("ct.song") || ""; } catch (_) { /* ignore */ }
+    const pick = data.songs.find((s) => s.name === currentSong)
+      || data.songs.find((s) => s.name === saved)
+      || data.songs.find((s) => s.video_path)
+      || data.songs[0];
     if (pick) {
       songSelect.value = pick.name;
       selectSong(pick.name);
     } else {
+      currentSong = null;
       mainVideo.removeAttribute("src");
       mainVideo.load();
       hideStageFx();
+      document.dispatchEvent(new CustomEvent("ct:song", { detail: null }));
     }
+    document.dispatchEvent(new CustomEvent("ct:songs", { detail: data.songs }));
   } catch (err) {
     console.error("Failed to load songs:", err);
   }
 }
+
+// Studio media is only fetched while the Studio tab is showing; switching song elsewhere is cheap.
+let studioStale = null;
 
 async function selectSong(songName) {
   if (!songName) return;
@@ -733,11 +745,41 @@ async function selectSong(songName) {
     dirtySong = null;
   }
   currentSong = songName;
+  try { localStorage.setItem("ct.song", songName); } catch (_) { /* ignore */ }
+  document.dispatchEvent(new CustomEvent("ct:song", { detail: songName }));
+  if (window.ctActiveTab && window.ctActiveTab !== "studio") {
+    studioStale = songName;
+    return;
+  }
+  loadStudioSong(songName);
+}
+
+document.addEventListener("ct:tab", (e) => {
+  if (e.detail === "studio" && studioStale && studioStale === currentSong) {
+    const name = studioStale;
+    studioStale = null;
+    loadStudioSong(name);
+  }
+});
+
+async function loadStudioSong(songName) {
   restoreSongOffset(songName); // async; applies the saved offset when it arrives
   setSaveStatus("");
   songStatusBadge.textContent = "Loading...";
   songStatusBadge.className = "status-badge";
 
+  const opt = [...songSelect.options].find((o) => o.value === songName);
+  if (opt && !opt.dataset.hasVideo) {
+    mainVideo.removeAttribute("src");
+    mainVideo.load();
+    hideStageFx();
+    timings = [];
+    lineCount.textContent = "0 lines";
+    songStatusBadge.textContent = "No video for this format";
+    songStatusBadge.className = "status-badge warning";
+    linesList.innerHTML = '<div class="placeholder-msg">This song has no video for this format yet. Add or join one in the Songs / Stitch tabs.</div>';
+    return;
+  }
   mainVideo.src = `/api/video/source/${encodeURIComponent(songName)}?${fmtQuery()}`;
   mainVideo.load();
 

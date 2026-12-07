@@ -6,9 +6,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from helpers import add_song, use_project
 
 from lyrics_sync import MIN_LINE_SECONDS, build_ass, normalise_timings
 
@@ -117,12 +118,9 @@ class TestTimingsEndpoint(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        (self.dir / "song - Compose.mp4").write_bytes(b"")
         self.original = [line("hello world", 1.0, 3.0)]
-        (self.dir / "song - lyrics.json").write_text(json.dumps(self.original), encoding="utf-8")
-        patcher = mock.patch.object(lyrics_sync_ui, "VIDEO_DIR", self.dir)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.song = add_song(self.dir, "song", timings=self.original)
+        self.addCleanup(use_project(self.dir))
         self.addCleanup(self.tmp.cleanup)
         self.client = TestClient(lyrics_sync_ui.app)
 
@@ -136,7 +134,7 @@ class TestTimingsEndpoint(unittest.TestCase):
 
         got = self.client.get("/api/timings/song").json()["timings"]
         self.assertEqual(got, body)
-        bak = self.dir / "song - lyrics.json.bak"
+        bak = self.song.timings_path.with_name(self.song.timings_path.name + ".bak")
         self.assertEqual(json.loads(bak.read_text(encoding="utf-8")), self.original)
 
         # a second save must not overwrite the original backup

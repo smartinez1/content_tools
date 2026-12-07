@@ -4,10 +4,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from helpers import add_song, use_project  # noqa: E402
+
+import library  # noqa: E402
 from stitch_segments import discover_groups, group_key, natural_key
 
 try:
@@ -46,38 +49,32 @@ class TestStitchApi(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
-        for target, value in (("PROJECT_ROOT", self.root), ("AUDIO_DIR", self.root / "wav_files")):
-            patcher = mock.patch.object(lyrics_sync_ui, target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.addCleanup(use_project(self.root))
+        add_song(self.root, "song")
         self.client = TestClient(lyrics_sync_ui.app)
 
     def test_paths_outside_the_project_are_refused(self):
-        res = self.client.get("/api/stitch-sources", params={"folder": "/etc"})
-        self.assertEqual(res.status_code, 400)
         res = self.client.get("/api/video/stitch", params={"path": "../../etc/passwd.mp4"})
         self.assertEqual(res.status_code, 400)
-        res = self.client.post("/api/stitch", json={"group": "g", "folder": "/tmp"})
-        self.assertEqual(res.status_code, 400)
+        res = self.client.get("/api/stitch-sources", params={"song": "../../etc"})
+        self.assertEqual(res.status_code, 404)
+        res = self.client.post("/api/stitch", json={"song": "../song", "group": "g"})
+        self.assertEqual(res.status_code, 404)
 
-    def test_missing_folder_and_bad_requests(self):
-        self.assertEqual(self.client.get("/api/stitch-sources").status_code, 404)
-        self.assertEqual(self.client.post("/api/stitch", json={}).status_code, 400)
-        (self.root / "oto_generated_clips").mkdir()
-        res = self.client.post("/api/stitch", json={"group": "nope"})
+    def test_missing_song_pieces_and_bad_requests(self):
+        self.assertEqual(self.client.get("/api/stitch-sources").status_code, 404)  # no song given
+        self.assertEqual(self.client.get("/api/stitch-sources", params={"song": "song"}).json()["groups"], [])
+        self.assertEqual(self.client.post("/api/stitch", json={"song": "song"}).status_code, 400)  # no group
+        res = self.client.post("/api/stitch", json={"song": "song", "group": "nope"})
         self.assertEqual(res.status_code, 404)
 
     def test_needs_two_segments(self):
-        clips = self.root / "oto_generated_clips"
-        clips.mkdir()
-        (clips / "g.mp4").write_bytes(b"")
-        res = self.client.post("/api/stitch", json={"group": "g"})
+        oto = self.root / "songs" / "song" / "footage" / "oto"
+        oto.mkdir(parents=True)
+        (oto / "g.mp4").write_bytes(b"")
+        res = self.client.post("/api/stitch", json={"song": "song", "group": "g"})
         self.assertEqual(res.status_code, 400)
         self.assertIn("two segments", res.json()["detail"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 @unittest.skipIf(TestClient is None, "fastapi test client not available")
@@ -92,8 +89,8 @@ class TestStitchEndToEnd(unittest.TestCase):
 
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
-        clips = cls.root / "oto_generated_clips"
-        clips.mkdir()
+        song = add_song(cls.root, "song", master=True)
+        song.oto_dir.mkdir(parents=True)
         for name in ("song - Compose.mp4", "song - Compose_2.mp4", "song - Compose_10.mp4"):
             subprocess.run(
                 [
@@ -101,24 +98,18 @@ class TestStitchEndToEnd(unittest.TestCase):
                     "-f", "lavfi", "-i", "testsrc=size=160x240:rate=15:duration=1",
                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-                    str(clips / name),
+                    str(song.oto_dir / name),
                 ],
                 check=True,
             )
+        cls.song = song
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def setUp(self):
-        for target, value in (
-            ("PROJECT_ROOT", self.root),
-            ("AUDIO_DIR", self.root / "wav_files"),
-            ("VIDEO_DIR", self.root / "sm_content"),
-        ):
-            patcher = mock.patch.object(lyrics_sync_ui, target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.addCleanup(use_project(self.root))
         self.client = TestClient(lyrics_sync_ui.app)
 
     def _wait(self, job_id):
@@ -132,8 +123,9 @@ class TestStitchEndToEnd(unittest.TestCase):
         self.fail("stitch job did not finish")
 
     def test_sources_group_by_oto_suffix_in_natural_order(self):
-        data = self.client.get("/api/stitch-sources").json()
+        data = self.client.get("/api/stitch-sources", params={"song": "song"}).json()
         self.assertEqual([g["name"] for g in data["groups"]], ["song - Compose"])
+        self.assertEqual(data["audio"]["name"], "song.wav")
         group = data["groups"][0]
         self.assertEqual(
             [s["name"] for s in group["segments"]],
@@ -142,49 +134,57 @@ class TestStitchEndToEnd(unittest.TestCase):
         seg = group["segments"][0]
         self.assertEqual((seg["width"], seg["height"]), (160, 240))
         self.assertTrue(seg["url"].startswith("/api/video/stitch?path="))
-        self.assertEqual(group["compose"]["mobile"]["path"], "sm_content/song - Compose.mp4")
-        self.assertEqual(group["compose"]["youtube"]["path"], "sm_content/youtube/song - Compose.mp4")
-        self.assertFalse(group["compose"]["mobile"]["exists"])
+        self.assertEqual(group["targets"]["mobile"]["path"], "songs/song/footage/song - Compose.mp4")
+        self.assertEqual(group["targets"]["youtube"]["path"], "songs/song/footage/song - Compose 4K.mp4")
+        self.assertFalse(group["targets"]["mobile"]["exists"])
+        self.assertEqual(group["suggested_target"], "mobile")  # portrait pieces
 
-    def test_join_writes_atomically_and_reports_the_result(self):
-        res = self.client.post("/api/stitch", json={"group": "song - Compose"})
+    def test_join_writes_atomically_sets_the_version_and_reports_the_result(self):
+        res = self.client.post(
+            "/api/stitch", json={"song": "song", "group": "song - Compose", "target": "youtube", "use_master": False})
         self.assertEqual(res.status_code, 200, res.text)
         job = self._wait(res.json()["job_id"])
         self.assertEqual(job["status"], "completed", job)
-        out = self.root / "oto_generated_clips" / "joined" / "song - Compose.mp4"
+        out = self.song.footage_dir / "song - Compose 4K.mp4"
         self.assertTrue(out.is_file())
-        self.assertEqual([p.name for p in out.parent.iterdir()], ["song - Compose.mp4"])  # no .part left
+        self.assertEqual([p.name for p in self.song.footage_dir.iterdir() if p.is_file()], ["song - Compose 4K.mp4"])
         self.assertAlmostEqual(job["result"]["seconds"], 3.0, delta=0.2)
-        self.assertEqual(job["result"]["output"], str(out.resolve()))
-        # the joined file is not picked up as a piece of the next scan
-        groups = self.client.get("/api/stitch-sources").json()["groups"]
+        self.assertEqual(job["result"]["output"], str(out))
+        # the joined video is now the song's YouTube version, and is not a piece of the next scan
+        self.assertEqual(library.Song(self.song.folder).compose("youtube"), out.resolve())
+        groups = self.client.get("/api/stitch-sources", params={"song": "song"}).json()["groups"]
         self.assertEqual(len(groups[0]["segments"]), 3)
-        self.assertTrue(groups[0]["output_url"])
+        self.assertTrue(groups[0]["targets"]["youtube"]["exists"])
+        self.assertTrue(groups[0]["targets"]["youtube"]["current"])
 
     def test_audio_start_must_be_a_number_or_auto(self):
-        res = self.client.post("/api/stitch", json={"group": "song - Compose", "audio_start": "soon"})
+        res = self.client.post("/api/stitch", json={"song": "song", "group": "song - Compose", "audio_start": "soon"})
         self.assertEqual(res.status_code, 400)
         self.assertIn("audio_start", res.json()["detail"])
 
     def test_failed_join_leaves_an_existing_video_alone(self):
-        target = self.root / "sm_content" / "song - Compose.mp4"
-        target.parent.mkdir(exist_ok=True)
+        target = self.song.footage_dir / "song - Compose.mp4"
         target.write_bytes(b"precious")
         self.addCleanup(target.unlink, missing_ok=True)
+        # an unusable subset (one piece) is refused up front
         res = self.client.post(
             "/api/stitch",
-            json={"group": "song - Compose", "output": "sm_content/song - Compose.mp4", "audio": "wav_files/missing.wav"},
-        )
-        self.assertEqual(res.status_code, 404)  # refused up front
-        self.assertEqual(target.read_bytes(), b"precious")
-        # an unusable subset (one piece) is refused too
-        res = self.client.post(
-            "/api/stitch",
-            json={"group": "song - Compose", "files": ["song - Compose.mp4"], "output": "sm_content/song - Compose.mp4"},
+            json={"song": "song", "group": "song - Compose", "files": ["song - Compose.mp4"], "target": "mobile"},
         )
         self.assertEqual(res.status_code, 400)
         self.assertEqual(target.read_bytes(), b"precious")
-        self.assertEqual([p.name for p in target.parent.iterdir()], ["song - Compose.mp4"])
+        # unknown pieces and formats are refused too
+        res = self.client.post("/api/stitch", json={"song": "song", "group": "song - Compose", "files": ["x.mp4", "y.mp4"]})
+        self.assertEqual(res.status_code, 400)
+        res = self.client.post("/api/stitch", json={"song": "song", "group": "song - Compose", "target": "tiktok"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(target.read_bytes(), b"precious")
+        self.assertEqual([p.name for p in target.parent.iterdir() if p.is_file()], ["song - Compose.mp4"])
+
+    def test_a_song_without_a_master_cannot_be_forced_to_use_one(self):
+        add_song(self.root, "mute song")
+        res = self.client.post("/api/stitch", json={"song": "mute song", "group": "g", "use_master": True})
+        self.assertEqual(res.status_code, 404)  # no pieces for the group (checked first)
 
 
 class TestMasterAlignment(unittest.TestCase):

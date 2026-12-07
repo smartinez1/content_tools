@@ -2,7 +2,6 @@
 """Local FastAPI web UI for lyrics synchronization, subtitle styling, and video rendering."""
 
 import argparse
-import difflib
 import io
 import json
 import math
@@ -12,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -28,26 +28,21 @@ from fastapi.staticfiles import StaticFiles
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import editor
+import library
 from lyrics_sync import (
-    AUDIO_DIR,
     DEFAULT_FORMAT,
     FORMATS,
-    LYRICS_DIR,
-    NON_SOURCE_MARKERS,
     PROJECT_ROOT,
     SAFE_AREA_DEFAULT,
     SAFE_AREA_LIMITS,
-    VIDEO_DIR,
     CaptionStyle,
     align_lyrics,
     build_ass,
     estimate_offset,
-    find_closest,
     find_ffmpeg,
     get_duration,
     get_format,
     has_audio,
-    normalise_name,
     normalise_timings,
     parse_lyrics,
     parse_safe_area,
@@ -95,11 +90,36 @@ executor = ThreadPoolExecutor(max_workers=2)
 jobs_lock = threading.Lock()
 jobs = {}
 
-PREVIEWS_DIR = VIDEO_DIR / "previews"
-PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
-CONFIG_DIR = PROJECT_ROOT / ".lyrics_sync"
-CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-PRESETS_FILE = CONFIG_DIR / "presets.json"
+
+
+def lib() -> library.Library:
+    """The song library of the current project (evaluated per call so tests/--project-root can move it)."""
+    return library.Library(PROJECT_ROOT)
+
+
+def data_dir() -> Path:
+    """App data that belongs to no song: presets, preview cache, preview copies."""
+    d = lib().data_dir
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def previews_dir() -> Path:
+    d = data_dir() / "previews"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def presets_file() -> Path:
+    return data_dir() / "presets.json"
+
+
+def song_or_404(song_name: str | None) -> library.Song:
+    song = lib().get(song_name)
+    if song is None:
+        raise HTTPException(status_code=404, detail=f"Song {song_name!r} is not in the library.")
+    return song
+
 # End-card logo for snippets (override with --logo)
 DEFAULT_LOGO_STEM = "Gemini_Generated_Image_e6vvqpe6vvqpe6vv"
 
@@ -207,127 +227,36 @@ def _format_id(value) -> str:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def video_dir(fmt: str = DEFAULT_FORMAT) -> Path:
-    """Where a format's Compose / rendered videos live: sm_content/ (mobile), sm_content/youtube/."""
-    sub = FORMATS[fmt]["subdir"]
-    return VIDEO_DIR / sub if sub else VIDEO_DIR
-
-
-def source_dirs(fmt: str = DEFAULT_FORMAT) -> list[Path]:
-    """Folders searched for a format's Compose videos: its own folder first, then the extra ones
-    (YouTube: the Stitch tab's joined/ folder). Rendered output only ever goes to video_dir()."""
-    extra = [PROJECT_ROOT / rel for rel in FORMATS[fmt].get("extra_source_dirs", [])]
-    return [video_dir(fmt), *extra]
+def _find_source(song_name: str | None, fmt: str = DEFAULT_FORMAT, suffixes=None):
+    """The song's Compose video for a format (the one ``song.json`` points at), or None."""
+    song = lib().get(song_name)
+    return song.compose(fmt) if song else None
 
 
 def _source_where(fmt: str = DEFAULT_FORMAT) -> str:
-    """Human-readable folder list for error messages."""
-    return " or ".join(str(d) for d in source_dirs(fmt))
-
-
-def _find_source(song_name: str, fmt: str = DEFAULT_FORMAT, suffixes=frozenset({".mp4", ".mov"})):
-    for directory in source_dirs(fmt):
-        found = find_closest(directory, song_name or "", set(suffixes), exclude=NON_SOURCE_MARKERS)
-        if found:
-            return found
-    return None
-
-
-def _find_source_any(song_name: str):
-    """A Compose video for the song in any format (lyric timings are shared between formats)."""
-    for fmt in FORMATS:
-        found = _find_source(song_name, fmt)
-        if found:
-            return found
-    return None
-
-
-def _has_exact_media(name: str, vdirs=None) -> bool:
-    """True when ``name`` owns an audio or video file, i.e. it is not just a typo'd lyric file.
-    ``vdirs`` is one folder or a list of folders to look for the video in."""
-    if vdirs is None:
-        vdirs = [VIDEO_DIR]
-    elif isinstance(vdirs, Path):
-        vdirs = [vdirs]
-    for vdir in vdirs:
-        for suffix in (" - Compose", ""):
-            for ext in (".mp4", ".mov", ".m4v"):
-                if (vdir / f"{name}{suffix}{ext}").is_file():
-                    return True
-    for ext in (".wav", ".mp3"):
-        if (AUDIO_DIR / f"{name}{ext}").is_file():
-            return True
-    return False
-
-
-def _typo_alias_of(name: str, media_names: list[str]) -> str | None:
-    """The media-backed song this name is a misspelling of, if any (e.g. rudio -> ruido)."""
-    target = normalise_name(name)
-    best_name, best_score = None, 0.0
-    for candidate in media_names:
-        score = difflib.SequenceMatcher(None, target, normalise_name(candidate)).ratio()
-        if score > best_score:
-            best_name, best_score = candidate, score
-    return best_name if best_score >= 0.75 else None
+    return f"footage/ of the song (set as the {FORMATS[fmt]['label']} version in the Songs tab)"
 
 
 @app.get("/api/songs")
 def get_songs(format: str | None = None):
-    """Scan the project directories and return discoverable songs and their asset states."""
+    """The songs of the library and what each one has for this format."""
     fmt = _format_id(format)
-    vdir = video_dir(fmt)
-    vdirs = source_dirs(fmt)
-    known = set()
-    scan = (
-        (LYRICS_DIR, {".txt"}),
-        (AUDIO_DIR, {".wav", ".mp3"}),
-        *((d, {".mp4", ".mov", ".m4v"}) for d in vdirs),
-    )
-    for d, suffixes in scan:
-        if d.is_dir():
-            for p in d.iterdir():
-                if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in suffixes:
-                    continue
-                if not any(marker in p.name.lower() for marker in NON_SOURCE_MARKERS):
-                    stem = p.stem.replace(" - Compose", "")
-                    known.add(stem)
-
-    media_names = [name for name in known if _has_exact_media(name, vdirs)]
-
     songs = []
-    for name in sorted(known):
-        # A misspelled lyric file ("rudio blanco.txt") has no audio/video of its own; when it is
-        # a close match for a media-backed song, drop it instead of listing a duplicate.
-        if not _has_exact_media(name, vdirs) and _typo_alias_of(name, media_names):
-            continue
-        lyrics = find_closest(LYRICS_DIR, name, {".txt"}) or find_closest(PROJECT_ROOT, name, {".txt"})
-        video = _find_source(name, fmt, {".mp4", ".mov", ".m4v"})
-        if not video and fmt == DEFAULT_FORMAT:
-            video = find_closest(PROJECT_ROOT, name, {".mp4", ".mov", ".m4v"}, exclude=NON_SOURCE_MARKERS)
-        wav = find_closest(AUDIO_DIR, name, {".wav"})
-        # Renders are always written as "<song> - lyrics.mp4"; do not fuzzy-match, or a
-        # Compose video scores close enough and shows up as if it were the finished render.
-        rendered_path = vdir / f"{name} - lyrics.mp4"
-        rendered = rendered_path if rendered_path.is_file() else None
-        timings = None
-        if video:
-            candidate = VIDEO_DIR / f"{name} - lyrics.json"  # shared by every format
-            if candidate.exists():
-                timings = candidate
-
+    for song in lib().songs():
+        video = song.compose(fmt)
+        rendered = song.lyric_video(fmt)
         songs.append(
             {
-                "id": normalise_name(name),
-                "name": name,
-                "lyrics_path": str(lyrics) if lyrics else None,
+                "id": song.id,
+                "name": song.name,
+                "lyrics_path": str(song.lyrics) if song.lyrics else None,
                 "video_path": str(video) if video else None,
-                "wav_path": str(wav) if wav else None,
+                "wav_path": str(song.master) if song.master else None,
                 "rendered_path": str(rendered) if rendered else None,
-                "has_timings": timings is not None,
-                "ready_to_preview": (video is not None and lyrics is not None),
+                "has_timings": song.timings is not None,
+                "ready_to_preview": video is not None and song.lyrics is not None,
             }
         )
-
     return {"songs": songs, "format": fmt}
 
 
@@ -360,22 +289,14 @@ def get_fonts():
 @app.get("/api/timings/{song_name}")
 def get_timings(song_name: str):
     """Retrieve existing aligned timings JSON or return 404."""
-    candidate = VIDEO_DIR / f"{song_name} - lyrics.json"
-    if not candidate.exists():
-        # Try finding via fuzzy lookup
-        video = _find_source_any(song_name)
-        if video:
-            c2 = VIDEO_DIR / f"{video.stem} - lyrics.json"
-            if c2.exists():
-                candidate = c2
-
-    if candidate.exists():
+    song = song_or_404(song_name)
+    candidate = song.timings
+    if candidate:
         try:
             data = json.loads(candidate.read_text(encoding="utf-8"))
             return {"timings": data, "path": str(candidate)}
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to read timings: {e}")
-
     raise HTTPException(status_code=404, detail="No timings found for song")
 
 
@@ -393,27 +314,23 @@ def put_timings(song_name: str, payload: dict = Body(...)):
     if not timings:
         raise HTTPException(status_code=400, detail="At least one non-empty line is required")
 
-    # Only allow songs that exist (get_timings does the same fuzzy lookup), so a crafted
-    # name can't create arbitrary files.
-    video = _find_source_any(song_name)
-    if not video:
-        raise HTTPException(status_code=404, detail="Source video not found")
-    target = VIDEO_DIR / f"{song_name} - lyrics.json"
-    if target.resolve().parent != VIDEO_DIR.resolve():
-        raise HTTPException(status_code=400, detail="Invalid song name")
-
+    song = song_or_404(song_name)
+    target = song.timings_path
     backup = target.with_name(target.name + ".bak")
     if target.exists() and not backup.exists():
         shutil.copyfile(target, backup)
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(json.dumps(timings, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(target)
+    if song.data.get("timings") != song.rel(target):
+        song.data["timings"] = song.rel(target)
+        song.save()
     return {"timings": timings, "path": str(target)}
 
 
 @app.get("/api/video/source/{song_name}")
 def stream_source_video(song_name: str, request: Request, format: str | None = None):
-    video = _find_source(song_name, _format_id(format), {".mp4", ".mov", ".m4v"})
+    video = _find_source(song_name, _format_id(format))
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
     return range_streaming_response(request, video)
@@ -421,7 +338,7 @@ def stream_source_video(song_name: str, request: Request, format: str | None = N
 
 @app.get("/api/video/preview/{preview_id}")
 def stream_preview_video(preview_id: str, request: Request):
-    clip = PREVIEWS_DIR / f"{preview_id}.mp4"
+    clip = previews_dir() / f"{preview_id}.mp4"
     if not clip.exists():
         raise HTTPException(status_code=404, detail="Preview clip not found")
     return range_streaming_response(request, clip)
@@ -429,8 +346,8 @@ def stream_preview_video(preview_id: str, request: Request):
 
 @app.get("/api/video/rendered/{song_name}")
 def stream_rendered_video(song_name: str, request: Request, format: str | None = None):
-    clip = video_dir(_format_id(format)) / f"{song_name} - lyrics.mp4"
-    if not clip.exists():
+    clip = song_or_404(song_name).lyric_video(_format_id(format))
+    if clip is None:
         raise HTTPException(status_code=404, detail="Rendered video not found")
     return range_streaming_response(request, clip)
 
@@ -589,10 +506,10 @@ def _builtin_presets() -> dict:
 
 def _read_user_presets() -> dict:
     """The presets saved by the user (built-in names in an old file are ignored)."""
-    if not PRESETS_FILE.exists():
+    if not presets_file().exists():
         return {}
     try:
-        stored = json.loads(PRESETS_FILE.read_text(encoding="utf-8"))
+        stored = json.loads(presets_file().read_text(encoding="utf-8"))
     except Exception:
         return {}
     if not isinstance(stored, dict):
@@ -691,7 +608,7 @@ def save_preset(preset_name: str, data: dict = Body(...)):
         raise HTTPException(status_code=400, detail="That is a built-in preset; choose another name")
     user = _read_user_presets()
     user[name] = _normalise_preset(data)
-    _write_json_atomic(PRESETS_FILE, user)
+    _write_json_atomic(presets_file(), user)
     return {"status": "ok", "presets": _all_presets()}
 
 
@@ -703,7 +620,7 @@ def delete_preset(preset_name: str):
     if preset_name not in user:
         raise HTTPException(status_code=404, detail="Preset not found")
     del user[preset_name]
-    _write_json_atomic(PRESETS_FILE, user)
+    _write_json_atomic(presets_file(), user)
     return {"status": "ok", "presets": _all_presets()}
 
 
@@ -720,7 +637,7 @@ def rename_preset(preset_name: str, data: dict = Body(...)):
         raise HTTPException(status_code=409, detail="A preset with that name already exists")
     # keep the list order: rebuild with the new key in the old slot
     user = {(new_name if k == preset_name else k): v for k, v in user.items()}
-    _write_json_atomic(PRESETS_FILE, user)
+    _write_json_atomic(presets_file(), user)
     return {"status": "ok", "presets": _all_presets()}
 
 
@@ -728,31 +645,9 @@ def rename_preset(preset_name: str, data: dict = Body(...)):
 MAX_TIME_OFFSET = 5.0  # the studio's offset slider range
 
 
-def _song_settings_file() -> Path:
-    return PRESETS_FILE.parent / "song_settings.json"
-
-
-def _read_song_settings() -> dict:
-    try:
-        data = json.loads(_song_settings_file().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _offset_of(entry, fmt: str) -> float:
-    """Saved subtitle offset: mobile keeps the original top-level key, other formats their own."""
-    if not isinstance(entry, dict):
-        return 0.0
-    holder = entry if fmt == DEFAULT_FORMAT else (entry.get("formats") or {}).get(fmt)
-    value = holder.get("time_offset", 0.0) if isinstance(holder, dict) else 0.0
-    return value if isinstance(value, (int, float)) else 0.0
-
-
 @app.get("/api/song-settings/{song_name}")
 def get_song_settings(song_name: str, format: str | None = None):
-    fmt = _format_id(format)
-    return {"time_offset": _offset_of(_read_song_settings().get(song_name), fmt)}
+    return {"time_offset": song_or_404(song_name).time_offset(_format_id(format))}
 
 
 @app.put("/api/song-settings/{song_name}")
@@ -765,25 +660,9 @@ def put_song_settings(song_name: str, data: dict = Body(...)):
     if not math.isfinite(offset):
         raise HTTPException(status_code=400, detail="time_offset must be a number")
     offset = round(max(-MAX_TIME_OFFSET, min(MAX_TIME_OFFSET, offset)), 2)
-    settings = _read_song_settings()
-    entry = settings.get(song_name) if isinstance(settings.get(song_name), dict) else {}
-    if fmt == DEFAULT_FORMAT:
-        entry.pop("time_offset", None)
-        if offset:
-            entry["time_offset"] = offset
-    else:
-        formats_map = dict(entry.get("formats") or {})
-        formats_map.pop(fmt, None)
-        if offset:
-            formats_map[fmt] = {"time_offset": offset}
-        entry.pop("formats", None)
-        if formats_map:
-            entry["formats"] = formats_map
-    if entry:
-        settings[song_name] = entry
-    else:
-        settings.pop(song_name, None)
-    _write_json_atomic(_song_settings_file(), settings)
+    song = song_or_404(song_name)
+    song.set_time_offset(fmt, offset)
+    song.save()
     return {"time_offset": offset}
 
 
@@ -858,16 +737,17 @@ def start_align(payload: dict = Body(...)):
 
     # Check everything up front so the user gets a precise message instead of a failed job.
     fmt = _format_id(payload.get("format"))
-    video = _find_source(song_name, fmt)
-    lyrics_path = find_closest(LYRICS_DIR, song_name, {".txt"}) or find_closest(PROJECT_ROOT, song_name, {".txt"})
-    wav = find_closest(AUDIO_DIR, song_name, {".wav"})
+    song = song_or_404(song_name)
+    video = song.compose(fmt)
+    lyrics_path = song.lyrics
+    wav = song.master
     problems = []
     if not lyrics_path:
-        problems.append(f"lyrics file not found (expected '{song_name}.txt' in {LYRICS_DIR})")
+        problems.append("no lyrics yet (add them in the Songs tab)")
     if not video:
-        problems.append(f"source video not found (expected '{song_name} - Compose.mp4' in {_source_where(fmt)})")
+        problems.append(f"no {FORMATS[fmt]['label']} video (add one in the Songs tab)")
     if not video and not wav:
-        problems.append(f"no audio to align either (expected '{song_name}.wav' in {AUDIO_DIR})")
+        problems.append("no audio to align either (add the song's master)")
     if problems:
         raise HTTPException(status_code=422, detail="Cannot align '" + song_name + "': " + "; ".join(problems) + ".")
 
@@ -893,8 +773,11 @@ def start_align(payload: dict = Body(...)):
             job.message = "Aligning words with Whisper..."
             job.progress = 25.0
             aligned = align_lyrics(audio, lines, model_size="small", language="es")
-            timings_path = VIDEO_DIR / f"{song_name} - lyrics.json"
+            timings_path = song.timings_path
             timings_path.write_text(json.dumps(aligned, ensure_ascii=False, indent=2), encoding="utf-8")
+            if song.data.get("timings") != song.rel(timings_path):
+                song.data["timings"] = song.rel(timings_path)
+                song.save()
             job.status = "completed"
             job.progress = 100.0
             job.message = "Alignment complete."
@@ -917,10 +800,10 @@ def prune_previews(keep: int = MAX_PREVIEW_CLIPS) -> None:
     Only files named like job ids are touched, so anything else a user drops in the folder is safe.
     """
     try:
-        clips = [p for p in PREVIEWS_DIR.glob("*.mp4") if _JOB_STEM.match(p.stem)]
+        clips = [p for p in previews_dir().glob("*.mp4") if _JOB_STEM.match(p.stem)]
         clips.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         for old in clips[keep:]:
-            for leftover in PREVIEWS_DIR.glob(f"{old.stem}.*"):
+            for leftover in previews_dir().glob(f"{old.stem}.*"):
                 leftover.unlink(missing_ok=True)
     except OSError:
         pass  # pruning is best-effort; never block a preview on it
@@ -955,12 +838,13 @@ def start_preview(payload: dict = Body(...)):
     start_sec = float(payload.get("start_sec", 24.0))
     duration_sec = float(payload.get("duration_sec", 10.0))
 
-    video = _find_source(song_name, fmt)
+    song = song_or_404(song_name)
+    video = song.compose(fmt)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
 
-    timings_path = VIDEO_DIR / f"{song_name} - lyrics.json"
-    if not timings_path.exists():
+    timings_path = song.timings
+    if not timings_path:
         raise HTTPException(status_code=400, detail="Timings not found. Run alignment first.")
 
     prune_previews()
@@ -981,14 +865,14 @@ def start_preview(payload: dict = Body(...)):
                 style=safe_area_style(style, safe_area, ref),
             )
 
-            temp_ass = PREVIEWS_DIR / f"{job.id}.ass"
+            temp_ass = previews_dir() / f"{job.id}.ass"
             temp_ass.write_text(ass_text, encoding="utf-8")
 
-            out_clip = PREVIEWS_DIR / f"{job.id}.mp4"
+            out_clip = previews_dir() / f"{job.id}.mp4"
             ffmpeg = find_ffmpeg()
 
             if apply_lofi:
-                temp_sub_clip = PREVIEWS_DIR / f"{job.id}_sub.mp4"
+                temp_sub_clip = previews_dir() / f"{job.id}_sub.mp4"
                 target_burn = temp_sub_clip
             else:
                 target_burn = out_clip
@@ -1063,15 +947,16 @@ def start_render(payload: dict = Body(...)):
     fmt = _format_id(payload.get("format"))
     ref = FORMATS[fmt]["ref"]
     profile = FORMATS[fmt]["encode_profile"]
-    vdir = video_dir(fmt)
+    song = song_or_404(song_name)
+    vdir = song.exports_dir(fmt)
     safe_area = _payload_safe_area(payload, fmt)
 
-    video = _find_source(song_name, fmt)
+    video = song.compose(fmt)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
 
-    timings_path = VIDEO_DIR / f"{song_name} - lyrics.json"
-    if not timings_path.exists():
+    timings_path = song.timings
+    if not timings_path:
         raise HTTPException(status_code=400, detail="Timings not found. Run alignment first.")
 
     job = Job("render", song_name)
@@ -1087,7 +972,7 @@ def start_render(payload: dict = Body(...)):
         scratch_clean = vdir / f"{song_name} - lyrics.clean.part.mp4"
         scratch_out = vdir / f"{song_name} - lyrics.part.mp4"
         try:
-            vdir.mkdir(parents=True, exist_ok=True)  # e.g. sm_content/youtube/ on the first YouTube render
+            vdir.mkdir(parents=True, exist_ok=True)  # exports/<format>/ on the first render
             style = CaptionStyle.from_dict(style_dict)
             aligned = json.loads(timings_path.read_text(encoding="utf-8"))
             total_dur = get_duration(video)
@@ -1145,7 +1030,7 @@ def start_render(payload: dict = Body(...)):
             job.status = "completed"
             job.progress = 100.0
             job.message = "Export completed!"
-            job.output_url = f"/api/video/rendered/{song_name}"
+            job.output_url = f"/api/video/rendered/{quote(song.id)}?format={fmt}"
         except Exception as e:
             job.status = "cancelled" if job.cancel_requested else "failed"
             job.error = str(e)
@@ -1171,17 +1056,14 @@ if WEB_DIR.exists():
 SNIPPET_SUFFIX = " - lyrics.mp4"
 
 
-def _snippets_dir(fmt: str = DEFAULT_FORMAT) -> Path:
-    return video_dir(fmt) / "snippets"
+def _snippets_dir(song: library.Song, fmt: str = DEFAULT_FORMAT) -> Path:
+    return song.snippets_dir(fmt)
 
 
 def _snippet_source(song_name: str, fmt: str = DEFAULT_FORMAT) -> Path | None:
-    """The rendered video for ``song_name``: exact file name, no fuzzy matching (it is picked
-    from the list /api/snippet-sources returned)."""
-    if not song_name or "/" in song_name or "\\" in song_name:
-        return None
-    path = video_dir(fmt) / f"{song_name}{SNIPPET_SUFFIX}"
-    return path if path.is_file() else None
+    """The rendered lyric video of a song for a format (picked from /api/snippet-sources)."""
+    song = lib().get(song_name)
+    return song.lyric_video(fmt) if song else None
 
 
 def _fmt_stamp(t: float) -> str:
@@ -1196,8 +1078,7 @@ def _snippet_request(payload: dict) -> tuple[Path, SnippetConfig, float]:
     if not video:
         raise HTTPException(
             status_code=404,
-            detail=f"No rendered video for '{song}'. Render it first (expected '{song}{SNIPPET_SUFFIX}' "
-                   f"in {video_dir(fmt)}).",
+            detail=f"No rendered video for '{song}'. Render it in the Studio first.",
         )
     cfg = SnippetConfig.from_dict(payload.get("config") or {})
     duration = get_duration(video)
@@ -1227,14 +1108,13 @@ def _logo() -> Path | None:
 
 @app.get("/api/snippet-sources")
 def snippet_sources(format: str | None = None):
-    vdir = video_dir(_format_id(format))
+    fmt = _format_id(format)
     songs = []
-    if vdir.is_dir():
-        for p in sorted(vdir.iterdir()):
-            if p.is_file() and p.name.endswith(SNIPPET_SUFFIX) and not p.name.startswith("."):
-                if ".part" in p.name:
-                    continue
-                songs.append({"name": p.name[: -len(SNIPPET_SUFFIX)], "duration": get_duration(p)})
+    for song in lib().songs():
+        video = song.lyric_video(fmt)
+        if video:
+            songs.append({"name": song.name, "duration": get_duration(video),
+                          "release_text": song.data.get("release_text")})
     return {
         "songs": songs,
         "transitions": [{"id": t, "label": TRANSITION_LABELS[t]} for t in TRANSITIONS],
@@ -1293,7 +1173,7 @@ def _snippet_job(kind: str, song: str, video: Path, cfg: SnippetConfig, out: Pat
             job.progress = 100.0
             job.message = "Snippet ready." if kind == "snippet" else "Transition preview ready."
             job.output_url = (
-                f"/api/video/snippet/{quote(out.name)}?format={fmt}" if kind == "snippet"
+                f"/api/video/snippet/{quote(out.name)}?format={fmt}&song={quote(song_or_404(song).id)}" if kind == "snippet"
                 else f"/api/video/preview/{out.stem}"
             )
         except Exception as e:
@@ -1310,10 +1190,11 @@ def start_snippet(payload: dict = Body(...)):
     video, cfg, _ = _snippet_request(payload)
     song = payload["song_name"]
     fmt = _format_id(payload.get("format"))
-    out = _snippets_dir(fmt) / f"{song} - snippet {_fmt_stamp(cfg.start)}-{_fmt_stamp(cfg.end)}.mp4"
+    out = _snippets_dir(song_or_404(song), fmt) / f"{song} - snippet {_fmt_stamp(cfg.start)}-{_fmt_stamp(cfg.end)}.mp4"
     # 4K masters are cut at 1080p: the transitions are per-frame numpy work and a promo clip
     # does not need more.
     extra = {"max_width": 1920} if fmt != DEFAULT_FORMAT else {}
+    out.parent.mkdir(parents=True, exist_ok=True)
     return _snippet_job("snippet", song, video, cfg, out, fmt=fmt, **extra)
 
 
@@ -1326,7 +1207,7 @@ def start_snippet_preview(payload: dict = Body(...)):
     cfg = replace(sync_to_beats(video, cfg), beat_sync=False)
     lead = min(cfg.clip_duration, cfg.transition_duration + 1.0)
     window = (cfg.clip_duration - lead, cfg.total_duration)
-    out = PREVIEWS_DIR / f"{uuid.uuid4().hex[:10]}.mp4"
+    out = previews_dir() / f"{uuid.uuid4().hex[:10]}.mp4"
     return _snippet_job(
         "snippet-preview", payload["song_name"], video, cfg, out,
         window=window, max_width=540, preset="veryfast", crf=24,
@@ -1334,24 +1215,29 @@ def start_snippet_preview(payload: dict = Body(...)):
 
 
 @app.get("/api/snippets")
-def list_snippets(format: str | None = None):
+def list_snippets(format: str | None = None, song: str | None = None):
     fmt = _format_id(format)
-    folder = _snippets_dir(fmt)
-    items = []
-    if folder.is_dir():
-        files = [p for p in folder.glob("*.mp4") if ".part" not in p.name]
-        for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True):
-            items.append({
-                "name": p.name,
-                "url": f"/api/video/snippet/{quote(p.name)}?format={fmt}",
-                "size_mb": round(p.stat().st_size / 1e6, 1),
-            })
-    return {"snippets": items}
+    owners = [song_or_404(song)] if song else lib().songs()
+    found = []
+    for owner in owners:
+        folder = _snippets_dir(owner, fmt)
+        if folder.is_dir():
+            found += [(owner, p) for p in folder.glob("*.mp4") if ".part" not in p.name]
+    found.sort(key=lambda t: t[1].stat().st_mtime, reverse=True)
+    return {"snippets": [
+        {
+            "name": p.name,
+            "song": owner.name,
+            "url": f"/api/video/snippet/{quote(p.name)}?format={fmt}&song={quote(owner.id)}",
+            "size_mb": round(p.stat().st_size / 1e6, 1),
+        }
+        for owner, p in found
+    ]}
 
 
 @app.get("/api/video/snippet/{name}")
-def stream_snippet(name: str, request: Request, format: str | None = None):
-    folder = _snippets_dir(_format_id(format)).resolve()
+def stream_snippet(name: str, request: Request, song: str, format: str | None = None):
+    folder = _snippets_dir(song_or_404(song), _format_id(format)).resolve()
     path = (folder / name).resolve()
     if path.parent != folder or path.suffix != ".mp4" or not path.is_file():
         raise HTTPException(status_code=404, detail="Snippet not found")
@@ -1360,7 +1246,6 @@ def stream_snippet(name: str, request: Request, format: str | None = None):
 
 # ---------------- Stitch tab: join the ranges Oto can export ----------------
 
-STITCH_FOLDER = "oto_generated_clips"
 _PROBE_CACHE: dict[tuple, dict] = {}
 
 
@@ -1392,42 +1277,35 @@ def _rel(path: Path) -> str:
         return str(path)
 
 
-def _stitch_master(group: str) -> Path | None:
-    """The song master for a group: 'song - Compose' also tries 'song'."""
-    names = [group]
-    parts = group.split(" - ")
-    names += [" - ".join(parts[:i]) for i in range(len(parts) - 1, 0, -1)]
-    for name in names:
-        wav = find_closest(AUDIO_DIR, name, {".wav"})
-        if wav:
-            return wav
-    return None
+def _compose_name(song: library.Song, target: str) -> str:
+    return f"{song.name} - Compose 4K.mp4" if target == "youtube" else f"{song.name} - Compose.mp4"
 
 
 @app.get("/api/stitch-sources")
-def stitch_sources(folder: str | None = None):
-    base = _inside_project(folder, (PROJECT_ROOT / STITCH_FOLDER).resolve())
-    if not base.is_dir():
-        raise HTTPException(status_code=404, detail=f"Folder not found: {_rel(base)}")
+def stitch_sources(song: str | None = None):
+    owner = song_or_404(song)
+    base = owner.oto_dir
     ffmpeg = find_ffmpeg()
+    master = owner.master
 
     groups = []
-    for name, files in discover_groups(base):
+    for name, files in (discover_groups(base) if base.is_dir() else []):
         try:
             infos = [_probe_cached(ffmpeg, f) for f in files]
         except RuntimeError:
             continue
-        seconds = sum(i["duration"] for i in infos)
-        master = _stitch_master(name)
-        output = base / "joined" / f"{name}.mp4"
-        compose_name = f"{name}.mp4" if name.endswith(" - Compose") else f"{name} - Compose.mp4"
-        compose = {
-            fmt: {"path": _rel(video_dir(fmt) / compose_name), "exists": (video_dir(fmt) / compose_name).is_file()}
+        targets = {
+            fmt: {
+                "path": _rel(owner.footage_dir / _compose_name(owner, fmt)),
+                "exists": (owner.footage_dir / _compose_name(owner, fmt)).is_file(),
+                "current": owner.compose(fmt) is not None
+                and owner.compose(fmt).name == _compose_name(owner, fmt),
+            }
             for fmt in FORMATS
         }
         groups.append({
             "name": name,
-            "seconds": round(seconds, 2),
+            "seconds": round(sum(i["duration"] for i in infos), 2),
             "width": infos[0]["width"],
             "height": infos[0]["height"],
             "fps": infos[0]["fps"],
@@ -1445,43 +1323,31 @@ def stitch_sources(folder: str | None = None):
                 }
                 for f, i in zip(files, infos)
             ],
-            # where the rest of the studio expects the joined video ("<song> - Compose.mp4"), per format
-            "compose": compose,
-            "audio": (
-                {"path": _rel(master), "name": master.name, "seconds": round(get_duration(master), 2)}
-                if master else None
+            "targets": targets,
+            "suggested_target": (
+                "youtube" if library.classify_video(infos[0]["width"], infos[0]["height"]) == "youtube" else "mobile"
             ),
-            "output": _rel(output),
-            "output_url": (
-                f"/api/video/stitch?path={quote(_rel(output))}" if output.is_file() else None
-            ),
-            "output_size_mb": round(output.stat().st_size / 1e6, 1) if output.is_file() else None,
         })
-
-    masters = []
-    if AUDIO_DIR.is_dir():
-        for wav in sorted(AUDIO_DIR.glob("*.wav")):
-            try:
-                masters.append({"path": _rel(wav), "name": wav.name, "seconds": round(get_duration(wav), 2)})
-            except RuntimeError:
-                continue
-
     return {
+        "song": owner.id,
         "folder": _rel(base),
         "groups": groups,
-        "masters": masters,
+        "audio": (
+            {"name": master.name, "seconds": round(get_duration(master), 2)} if master else None
+        ),
         "defaults": {"audio_start": "auto", "reencode": False},
     }
 
 
 @app.post("/api/stitch")
 def start_stitch(payload: dict = Body(...)):
-    folder = _inside_project(payload.get("folder"), (PROJECT_ROOT / STITCH_FOLDER).resolve())
+    owner = song_or_404(payload.get("song"))
+    folder = owner.oto_dir
     group = (payload.get("group") or "").strip()
     if not group:
         raise HTTPException(status_code=400, detail="group required")
 
-    found = dict(discover_groups(folder)).get(group)
+    found = dict(discover_groups(folder) if folder.is_dir() else []).get(group)
     if not found:
         raise HTTPException(status_code=404, detail=f"No .mp4 pieces for {group!r} in {_rel(folder)}")
 
@@ -1499,10 +1365,10 @@ def start_stitch(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="Need at least two segments to join.")
 
     audio_path = None
-    if payload.get("audio"):
-        audio_path = _inside_project(payload["audio"], AUDIO_DIR)
-        if not audio_path.is_file():
-            raise HTTPException(status_code=404, detail=f"Audio not found: {_rel(audio_path)}")
+    if payload.get("use_master", True) and owner.master:
+        audio_path = owner.master
+    elif payload.get("use_master") is True:
+        raise HTTPException(status_code=404, detail="This song has no master audio yet.")
 
     raw_start = payload.get("audio_start") or 0
     if raw_start == "auto":
@@ -1516,11 +1382,10 @@ def start_stitch(payload: dict = Body(...)):
             raise HTTPException(status_code=400, detail="audio_start must be a number or 'auto'")
         audio_start = max(-MAX_TIME_OFFSET * 2, audio_start)
 
-    output = _inside_project(payload.get("output"), folder / "joined" / f"{group}.mp4")
-    if output.suffix.lower() != ".mp4":
-        raise HTTPException(status_code=400, detail="Output must end in .mp4")
-    if output in [p.resolve() for p in files]:
-        raise HTTPException(status_code=400, detail="The output would overwrite one of the segments.")
+    target = payload.get("target") or "youtube"
+    if target not in FORMATS:
+        raise HTTPException(status_code=400, detail=f"Unknown format {target!r}")
+    output = owner.footage_dir / _compose_name(owner, target)
 
     reencode = bool(payload.get("reencode"))
     job = Job("stitch", group)
@@ -1539,6 +1404,7 @@ def start_stitch(payload: dict = Body(...)):
         # cancelled join never leaves a half-written file or destroys an existing video.
         scratch = output.with_name(f"{output.stem}.part.mp4")
         try:
+            output.parent.mkdir(parents=True, exist_ok=True)
             result = stitch(
                 files,
                 scratch,
@@ -1549,12 +1415,17 @@ def start_stitch(payload: dict = Body(...)):
                 cancel_check=lambda: job.cancel_requested,
             )
             os.replace(scratch, output)
+            # the joined video becomes the song's version for that format
+            fresh = library.Song(owner.folder)
+            fresh.data.setdefault("compose", {})[target] = fresh.rel(output)
+            fresh.save()
             result["output"] = str(output)
             job.status = "completed"
             job.progress = 100.0
             job.message = (
                 f"Done: {result['seconds']:.2f} s, {result['frames']} frames, "
-                f"{result['width']}x{result['height']} @ {result['fps']:g} fps."
+                f"{result['width']}x{result['height']} @ {result['fps']:g} fps. "
+                f"Now the song's {FORMATS[target]['label']} video."
             )
             if result["audio"] == "master" and result["audio_confidence"] is not None:
                 job.message += (
@@ -1588,102 +1459,83 @@ def stream_stitch(path: str, request: Request):
 
 
 # ---------------------------------------------------------------------------
-# Edit tab: quick edits of screen recordings (trim, 9:16 crop, sound) -> sm_content/edits/
-
-RECORDINGS_FOLDER = "recordings"
+# Edit tab: quick edits of a song's footage (trim, 9:16 crop, sound) -> exports/mobile/edits/
 
 
-def _recordings_dir() -> Path:
-    return PROJECT_ROOT / RECORDINGS_FOLDER
+def _proxy_path(song: library.Song, src: Path) -> Path:
+    return data_dir() / "proxies" / f"{song.id} - {src.stem}.mp4"
 
 
-def _edits_dir() -> Path:
-    return VIDEO_DIR / "edits"
-
-
-def _proxy_path(src: Path) -> Path:
-    return CONFIG_DIR / "proxies" / f"{src.stem}.mp4"
-
-
-def _edit_settings_file() -> Path:
-    return CONFIG_DIR / "edit_settings.json"
-
-
-def _read_edit_settings() -> dict:
-    try:
-        data = json.loads(_edit_settings_file().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _edit_source(value: str | None) -> Path:
-    """A recording named by the browser; it must live in the recordings folder."""
+def _edit_source(song: library.Song, value: str | None) -> Path:
+    """A video of the song's footage/ folder named by the browser (path relative to the song)."""
     if not value:
         raise HTTPException(status_code=400, detail="path required")
-    path = _inside_project(value, _recordings_dir())
-    root = _recordings_dir().resolve()
-    if root not in path.parents or path.suffix.lower() not in editor.VIDEO_EXTS or not path.is_file():
-        raise HTTPException(status_code=404, detail="Recording not found in the recordings folder.")
+    try:
+        path = song.path(value)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
+    footage = song.footage_dir.resolve()
+    if (path is None or footage not in path.parents or path.suffix.lower() not in editor.VIDEO_EXTS
+            or not path.is_file()):
+        raise HTTPException(status_code=404, detail="Video not found in the song's footage.")
     return path
 
 
-def _edit_master(value: str | None) -> Path | None:
-    if not value:
-        return None
-    wav = _inside_project(value, AUDIO_DIR)
-    if not wav.is_file():
-        raise HTTPException(status_code=404, detail=f"Audio not found: {_rel(wav)}")
-    return wav
-
-
-def _edit_playable(src: Path) -> Path | None:
-    """The file the browser can play: the recording itself or its preview copy."""
+def _edit_playable(song: library.Song, src: Path) -> Path | None:
+    """The file the browser can play: the video itself or its preview copy."""
     if src.suffix.lower() in editor.BROWSER_EXTS:
         return src
-    proxy = _proxy_path(src)
+    proxy = _proxy_path(song, src)
     return proxy if proxy.is_file() else None
 
 
+def _edit_candidates(song: library.Song) -> list[Path]:
+    """Footage that can be edited: everything in footage/ except the Oto pieces and the song's own
+    phone / YouTube versions."""
+    skip = {c.resolve() for c in (song.compose(f) for f in FORMATS) if c}
+    return [p for p in editor.list_recordings(song.footage_dir) if p.resolve() not in skip]
+
+
 @app.get("/api/edit-sources")
-def edit_sources():
-    folder = _recordings_dir()
-    folder.mkdir(parents=True, exist_ok=True)
+def edit_sources(song: str | None = None):
+    owner = song_or_404(song)
     ffmpeg = find_ffmpeg()
-    saved = _read_edit_settings()
     sources = []
-    for f in editor.list_recordings(folder):
+    for f in _edit_candidates(owner):
         try:
             info = editor.probe(f, ffmpeg)
         except RuntimeError:
             continue
-        playable = _edit_playable(f)
+        rel = owner.rel(f)
+        clip = owner.clip_for_file(rel) or {}
+        playable = _edit_playable(owner, f)
         sources.append({
             "name": f.name,
-            "path": _rel(f),
+            "path": rel,
             **info,
+            "label": clip.get("label"),
             "size_mb": round(f.stat().st_size / 1e6, 1),
             "playable": playable is not None,
-            "url": f"/api/edit-video?path={quote(_rel(f))}" if playable else None,
-            "settings": saved.get(_rel(f)),
+            "url": f"/api/edit-video?song={quote(owner.id)}&path={quote(rel)}" if playable else None,
+            "settings": clip.get("edit"),
+            "song_position": clip.get("song_position"),
         })
-    masters = []
-    if AUDIO_DIR.is_dir():
-        for wav in sorted(AUDIO_DIR.glob("*.wav")):
-            masters.append({"path": _rel(wav), "name": wav.name})
     return {
-        "folder": _rel(folder),
+        "song": owner.id,
+        "folder": _rel(owner.footage_dir),
+        "inbox": _rel(lib().inbox_dir),
         "sources": sources,
-        "masters": masters,
-        "output": _rel(_edits_dir()),
+        "master": owner.master.name if owner.master else None,
+        "output": _rel(owner.edits_dir),
         "out": {"width": editor.OUT_W, "height": editor.OUT_H, "fps": editor.OUT_FPS},
     }
 
 
 @app.get("/api/edit-video")
-def stream_edit_video(path: str, request: Request):
-    src = _edit_source(path)
-    playable = _edit_playable(src)
+def stream_edit_video(song: str, path: str, request: Request):
+    owner = song_or_404(song)
+    src = _edit_source(owner, path)
+    playable = _edit_playable(owner, src)
     if playable is None:
         raise HTTPException(status_code=404, detail="No preview copy yet (prepare it first).")
     return range_streaming_response(request, playable)
@@ -1691,7 +1543,8 @@ def stream_edit_video(path: str, request: Request):
 
 @app.post("/api/edit-proxy")
 def start_edit_proxy(payload: dict = Body(...)):
-    src = _edit_source(payload.get("path"))
+    owner = song_or_404(payload.get("song"))
+    src = _edit_source(owner, payload.get("path"))
     job = Job("edit-proxy", src.stem)
     with jobs_lock:
         jobs[job.id] = job
@@ -1700,11 +1553,10 @@ def start_edit_proxy(payload: dict = Body(...)):
         job.status = "running"
         job.message = "Preparing a preview copy..."
         try:
-            editor.browser_copy(src, _proxy_path(src), cancel_check=lambda: job.cancel_requested)
+            editor.browser_copy(src, _proxy_path(owner, src), cancel_check=lambda: job.cancel_requested)
             job.status = "completed"
             job.progress = 100.0
             job.message = "Preview copy ready."
-            job.output_url = f"/api/edit-video?path={quote(_rel(src))}"
         except editor.EditCancelled:
             job.status = "cancelled"
             job.message = "Stopped."
@@ -1726,7 +1578,7 @@ def _edit_rect(src: Path, payload: dict):
 @app.post("/api/edit-frame")
 def edit_frame(payload: dict = Body(...)):
     """The frame at time ``t`` cropped exactly like the export (``crop: false`` = the full frame)."""
-    src = _edit_source(payload.get("path"))
+    src = _edit_source(song_or_404(payload.get("song")), payload.get("path"))
     try:
         info, s, rect = _edit_rect(src, payload)
         try:
@@ -1750,11 +1602,12 @@ def edit_frame(payload: dict = Body(...)):
 
 @app.post("/api/edit-match")
 def edit_match(payload: dict = Body(...)):
-    """Find where the recording's sound sits inside a song master (whole master searched)."""
-    src = _edit_source(payload.get("path"))
-    master = _edit_master(payload.get("master"))
+    """Find where the recording's sound sits inside the song's master (whole master searched)."""
+    owner = song_or_404(payload.get("song"))
+    src = _edit_source(owner, payload.get("path"))
+    master = owner.master
     if master is None:
-        raise HTTPException(status_code=400, detail="master required")
+        raise HTTPException(status_code=400, detail="This song has no master audio yet.")
     try:
         at = float(payload.get("at", 0) or 0)
     except (TypeError, ValueError):
@@ -1769,29 +1622,31 @@ def edit_match(payload: dict = Body(...)):
 
 @app.put("/api/edit-settings")
 def put_edit_settings(payload: dict = Body(...)):
-    src = _edit_source(payload.get("path"))
+    owner = song_or_404(payload.get("song"))
+    src = _edit_source(owner, payload.get("path"))
     settings = payload.get("settings")
     if not isinstance(settings, dict):
         raise HTTPException(status_code=400, detail="settings required")
-    data = _read_edit_settings()
-    data[_rel(src)] = settings
-    _write_json_atomic(_edit_settings_file(), data)
+    clip = owner.add_clip(owner.rel(src), "recording")
+    clip["edit"] = settings
+    owner.save()
     return {"ok": True}
 
 
 @app.post("/api/edit-export")
 def start_edit_export(payload: dict = Body(...)):
-    src = _edit_source(payload.get("path"))
+    owner = song_or_404(payload.get("song"))
+    src = _edit_source(owner, payload.get("path"))
     try:
         info = editor.probe(src)
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
     s = editor.normalise_settings(payload.get("settings") or {}, info)
-    master = _edit_master(s["master"]) if s["audio"] == "master" else None
+    master = owner.master if s["audio"] == "master" else None
     if s["audio"] == "master" and master is None:
-        raise HTTPException(status_code=400, detail="Pick a song master or use the recording's sound.")
+        raise HTTPException(status_code=400, detail="This song has no master audio. Use the recording's sound.")
     name = re.sub(r"[^\w .()-]+", "_", (payload.get("name") or f"{src.stem} - edit").strip()) or "edit"
-    output = _edits_dir() / f"{name}.mp4"
+    output = owner.edits_dir / f"{name}.mp4"
     job = Job("edit", src.stem)
     with jobs_lock:
         jobs[job.id] = job
@@ -1835,7 +1690,7 @@ def start_edit_export(payload: dict = Body(...)):
             )
             if result["upscale"] > 1.5:
                 job.message += f" Warning: the crop is enlarged {result['upscale']:.1f}x, it may look soft."
-            job.output_url = f"/api/edit-output?name={quote(output.name)}"
+            job.output_url = f"/api/edit-output?song={quote(owner.id)}&name={quote(output.name)}"
             job.result = {**result, "output": _rel(output)}
         except editor.EditCancelled:
             scratch.unlink(missing_ok=True)
@@ -1852,11 +1707,344 @@ def start_edit_export(payload: dict = Body(...)):
 
 
 @app.get("/api/edit-output")
-def stream_edit_output(name: str, request: Request):
-    target = (_edits_dir() / Path(name).name)
+def stream_edit_output(song: str, name: str, request: Request):
+    target = song_or_404(song).edits_dir / Path(name).name
     if target.suffix.lower() != ".mp4" or not target.is_file() or ".part." in target.name:
         raise HTTPException(status_code=404, detail="Export not found")
     return range_streaming_response(request, target)
+
+
+# ---------------------------------------------------------------------------
+# Songs tab: the library (songs/<name>/, inbox/)
+
+_INFO_CACHE: dict[tuple, dict] = {}
+MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
+               ".mkv": "video/mp4", ".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac",
+               ".m4a": "audio/mp4"}
+
+
+def _media_info(path: Path) -> dict:
+    """Size/fps/duration of a video (header only, cached by mtime)."""
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _INFO_CACHE:
+        if len(_INFO_CACHE) > 500:
+            _INFO_CACHE.clear()
+        try:
+            _INFO_CACHE[key] = editor.probe(path)
+        except RuntimeError:
+            _INFO_CACHE[key] = {"width": 0, "height": 0, "fps": 0, "duration": 0.0, "has_audio": False}
+    return _INFO_CACHE[key]
+
+
+def _file_row(song: library.Song, path: Path) -> dict:
+    row = {"name": path.name, "path": song.rel(path), "size_mb": round(path.stat().st_size / 1e6, 1)}
+    if path.suffix.lower() in library.VIDEO_EXTS:
+        info = _media_info(path)
+        row.update(width=info["width"], height=info["height"], fps=info["fps"], duration=round(info["duration"], 2),
+                   guess=library.classify_video(info["width"], info["height"], path.name))
+    return row
+
+
+def _trash(path: Path) -> Path:
+    """Nothing is deleted from the app: files go to .content_tools/trash/."""
+    dst = data_dir() / "trash" / f"{time.strftime('%Y%m%d-%H%M%S')} - {path.name}"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(path), str(dst))
+    return dst
+
+
+def _inbox_file(rel: str | None) -> Path:
+    root = lib().inbox_dir.resolve()
+    target = (root / (rel or "")).resolve()
+    if not rel or root not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="That file is not in the inbox.")
+    return target
+
+
+def _song_detail(song: library.Song) -> dict:
+    footage = [_file_row(song, p) for p in sorted(song.footage_dir.glob("*"))
+               if p.is_file() and p.suffix.lower() in library.VIDEO_EXTS and ".part." not in p.name
+               and not p.name.startswith(".")] if song.footage_dir.is_dir() else []
+    oto = [_file_row(song, p) for p in sorted(song.oto_dir.glob("*.mp4"))] if song.oto_dir.is_dir() else []
+    compose = {f: song.rel(song.compose(f)) if song.compose(f) else None for f in FORMATS}
+    in_use = {v for v in compose.values() if v}
+    clip_files = {c.get("file"): c for c in song.clips()}
+    for row in footage:
+        row["role"] = ("compose:" + next(f for f, v in compose.items() if v == row["path"])) \
+            if row["path"] in in_use else ("clip" if row["path"] in clip_files else "untracked")
+        row["clip"] = clip_files.get(row["path"])
+    exports = {}
+    for fmt in FORMATS:
+        rows = []
+        for folder, kind in ((song.exports_dir(fmt), "lyrics"), (song.snippets_dir(fmt), "snippet"),
+                             (song.edits_dir if fmt == "mobile" else None, "edit")):
+            if folder and folder.is_dir():
+                rows += [{**_file_row(song, p), "kind": kind} for p in sorted(folder.glob("*.mp4"))
+                         if ".part." not in p.name]
+        exports[fmt] = rows
+    lyrics_text = song.lyrics.read_text(encoding="utf-8") if song.lyrics else ""
+    return {
+        **song.summary(),
+        "aliases": song.data.get("aliases") or [],
+        "master_file": _file_row(song, song.master) if song.master else None,
+        "lyrics_text": lyrics_text,
+        "footage": footage,
+        "oto": oto,
+        "compose": compose,
+        "exports": exports,
+        "offsets": {f: song.time_offset(f) for f in FORMATS},
+    }
+
+
+def _inbox_rows() -> list[dict]:
+    root = lib().inbox_dir
+    rows = []
+    for p in lib().inbox_files():
+        row = {"name": p.name, "path": str(p.relative_to(root)), "size_mb": round(p.stat().st_size / 1e6, 1),
+               "folder": str(p.parent.relative_to(root)) if p.parent != root else ""}
+        if p.suffix.lower() in library.VIDEO_EXTS:
+            info = _media_info(p)
+            row.update(width=info["width"], height=info["height"], duration=round(info["duration"], 2),
+                       guess=library.classify_video(info["width"], info["height"], p.name))
+        rows.append(row)
+    return rows
+
+
+@app.get("/api/library")
+def get_library():
+    return {"songs": [s.summary() for s in lib().songs()], "inbox": _inbox_rows(),
+            "formats": [{"id": k, "label": v["label"]} for k, v in FORMATS.items()]}
+
+
+@app.get("/api/library/songs/{song_id}")
+def get_library_song(song_id: str):
+    return _song_detail(song_or_404(song_id))
+
+
+@app.post("/api/library/songs")
+def create_library_song(payload: dict = Body(...)):
+    try:
+        song = lib().create(str(payload.get("name") or ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileExistsError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    release = (payload.get("release_text") or "").strip()
+    if release:
+        song.data["release_text"] = release[:40]
+    text = payload.get("lyrics")
+    if isinstance(text, str) and text.strip():
+        (song.folder / f"{song.name}.txt").write_text(text, encoding="utf-8")
+        song.data["lyrics"] = f"{song.name}.txt"
+    song.save()
+    return _song_detail(song)
+
+
+@app.patch("/api/library/songs/{song_id}")
+def patch_library_song(song_id: str, payload: dict = Body(...)):
+    song = song_or_404(song_id)
+    if "release_text" in payload:
+        song.data["release_text"] = (str(payload["release_text"] or "").strip()[:40]) or None
+    if isinstance(payload.get("aliases"), list):
+        song.data["aliases"] = [str(a).strip() for a in payload["aliases"] if str(a).strip()][:10]
+    song.save()
+    return _song_detail(song)
+
+
+@app.delete("/api/library/songs/{song_id}")
+def delete_library_song(song_id: str):
+    """Moves the whole song folder to .content_tools/trash/ (nothing is erased)."""
+    song = song_or_404(song_id)
+    return {"trashed": str(_trash(song.folder))}
+
+
+@app.put("/api/library/songs/{song_id}/lyrics")
+def put_song_lyrics(song_id: str, payload: dict = Body(...)):
+    song = song_or_404(song_id)
+    text = payload.get("text")
+    if not isinstance(text, str):
+        raise HTTPException(status_code=400, detail="text required")
+    target = song.lyrics or song.folder / f"{song.name}.txt"
+    scratch = target.with_name(target.name + ".part")
+    scratch.write_text(text, encoding="utf-8")
+    try:
+        lines = parse_lyrics(scratch)
+    except Exception as e:
+        scratch.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=f"Could not read the lyrics: {e}")
+    os.replace(scratch, target)
+    song.data["lyrics"] = song.rel(target)
+    song.save()
+    return {"lines": len(lines), "warning": None if lines else "No lyric lines found: lines go under a [Section] header."}
+
+
+def _unique_target(song: library.Song, role: str, filename: str) -> Path:
+    name = Path(filename or "").name.strip()
+    if not name or name.startswith("."):
+        raise HTTPException(status_code=400, detail="A file name is required.")
+    ext = Path(name).suffix.lower()
+    if role == "master":
+        if ext not in library.AUDIO_EXTS:
+            raise HTTPException(status_code=400, detail="The master must be an audio file (wav, mp3, flac, m4a).")
+        return song.folder / f"{song.name}{ext}"
+    if ext not in library.VIDEO_EXTS:
+        raise HTTPException(status_code=400, detail="That is not a video file.")
+    if role == "oto":
+        return song.oto_dir / name
+    if role == "footage":
+        return song.footage_dir / name
+    raise HTTPException(status_code=400, detail="role must be master, footage or oto")
+
+
+def _place(song: library.Song, role: str, target: Path) -> None:
+    """Common bookkeeping once a file sits at ``target``."""
+    if role == "master":
+        song.data["master"] = song.rel(target)
+    song.save()
+
+
+@app.put("/api/library/songs/{song_id}/upload")
+async def upload_to_song(song_id: str, request: Request, role: str, filename: str, overwrite: bool = False):
+    """Stream a file straight to disk (no multipart needed; works for multi-GB videos)."""
+    song = song_or_404(song_id)
+    target = _unique_target(song, role, filename)
+    if target.exists() and not overwrite:
+        raise HTTPException(status_code=409, detail=f"{target.name} already exists here.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    scratch = target.with_name(f"{target.stem}.part{target.suffix}")
+    size = 0
+    try:
+        with scratch.open("wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="The upload was empty.")
+        if target.exists():
+            _trash(target)
+        os.replace(scratch, target)
+    finally:
+        scratch.unlink(missing_ok=True)
+    _place(song, role, target)
+    return _song_detail(song)
+
+
+@app.post("/api/library/songs/{song_id}/import")
+def import_from_inbox(song_id: str, payload: dict = Body(...)):
+    """Move a file from the inbox into the song (role: footage, oto or master)."""
+    song = song_or_404(song_id)
+    role = payload.get("role") or "footage"
+    src = _inbox_file(payload.get("path"))
+    target = _unique_target(song, role, src.name)
+    if target.exists():
+        raise HTTPException(status_code=409, detail=f"{target.name} already exists in the song.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(target))
+    _place(song, role, target)
+    return _song_detail(song)
+
+
+@app.put("/api/library/songs/{song_id}/compose")
+def set_song_compose(song_id: str, payload: dict = Body(...)):
+    """Say which footage file is the phone / YouTube version of the song (null clears it)."""
+    song = song_or_404(song_id)
+    fmt = _format_id(payload.get("format"))
+    rel = payload.get("path")
+    if rel:
+        try:
+            target = song.path(rel)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
+        if not target or not target.is_file() or target.suffix.lower() not in library.VIDEO_EXTS:
+            raise HTTPException(status_code=404, detail="Video not found in the song.")
+        song.data.setdefault("compose", {})[fmt] = song.rel(target)
+    else:
+        song.data.setdefault("compose", {}).pop(fmt, None)
+    song.save()
+    return _song_detail(song)
+
+
+@app.post("/api/library/songs/{song_id}/clips")
+def add_song_clip(song_id: str, payload: dict = Body(...)):
+    song = song_or_404(song_id)
+    try:
+        target = song.path(payload.get("file"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
+    if not target or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found in the song.")
+    clip = song.add_clip(song.rel(target), str(payload.get("kind") or "recording")[:20],
+                         (str(payload["label"]).strip()[:80] if payload.get("label") else None))
+    if payload.get("label"):
+        clip["label"] = str(payload["label"]).strip()[:80]
+    song.save()
+    return _song_detail(song)
+
+
+@app.delete("/api/library/songs/{song_id}/clips/{clip_id}")
+def remove_song_clip(song_id: str, clip_id: str):
+    """Unlink: the file goes back to the inbox, the clip entry disappears."""
+    song = song_or_404(song_id)
+    clip = song.clip(clip_id)
+    if clip is None:
+        raise HTTPException(status_code=404, detail="Clip not found.")
+    file = song.path(clip.get("file"))
+    if file and file.is_file():
+        dst = lib().inbox_dir / file.name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            dst = dst.with_name(f"{dst.stem} ({uuid.uuid4().hex[:4]}){dst.suffix}")
+        shutil.move(str(file), str(dst))
+    song.data["clips"] = [c for c in song.clips() if c is not clip]
+    for fmt, rel in list((song.data.get("compose") or {}).items()):
+        if rel == clip.get("file"):
+            song.data["compose"].pop(fmt)
+    song.save()
+    return _song_detail(song)
+
+
+@app.delete("/api/library/songs/{song_id}/files")
+def trash_song_file(song_id: str, path: str):
+    song = song_or_404(song_id)
+    try:
+        target = song.path(path)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
+    if (not target or not target.is_file() or target.name == library.SONG_FILE
+            or song.folder.resolve() not in target.parents):
+        raise HTTPException(status_code=404, detail="File not found in the song.")
+    rel = song.rel(target)
+    _trash(target)
+    for key in ("master", "lyrics", "timings"):
+        if song.data.get(key) == rel:
+            song.data[key] = None
+    song.data["compose"] = {f: v for f, v in (song.data.get("compose") or {}).items() if v != rel}
+    song.data["clips"] = [c for c in song.clips() if c.get("file") != rel]
+    song.save()
+    return _song_detail(song)
+
+
+@app.get("/api/library/media")
+def stream_library_media(song: str, path: str, request: Request):
+    owner = song_or_404(song)
+    try:
+        target = owner.path(path)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
+    media = MEDIA_TYPES.get(target.suffix.lower()) if target else None
+    if not target or not target.is_file() or not media or ".part." in target.name:
+        raise HTTPException(status_code=404, detail="File not found.")
+    return range_streaming_response(request, target, media)
+
+
+@app.get("/api/library/inbox-media")
+def stream_inbox_media(path: str, request: Request):
+    target = _inbox_file(path)
+    media = MEDIA_TYPES.get(target.suffix.lower())
+    if not media:
+        raise HTTPException(status_code=404, detail="Not a media file.")
+    return range_streaming_response(request, target, media)
 
 
 @app.get("/")
@@ -1875,17 +2063,9 @@ def main():
     parser.add_argument("--logo", type=Path, help="Image used on the snippet end card")
     args = parser.parse_args()
 
-    global PROJECT_ROOT, LYRICS_DIR, AUDIO_DIR, VIDEO_DIR, PREVIEWS_DIR, CONFIG_DIR, PRESETS_FILE, LOGO_FILE
+    global PROJECT_ROOT, LOGO_FILE
     if args.project_root:
         PROJECT_ROOT = args.project_root.expanduser().resolve()
-        LYRICS_DIR = PROJECT_ROOT / "lyrics"
-        AUDIO_DIR = PROJECT_ROOT / "wav_files"
-        VIDEO_DIR = PROJECT_ROOT / "sm_content"
-        PREVIEWS_DIR = VIDEO_DIR / "previews"
-        PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
-        CONFIG_DIR = PROJECT_ROOT / ".lyrics_sync"
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        PRESETS_FILE = CONFIG_DIR / "presets.json"
         LOGO_FILE = default_logo(PROJECT_ROOT)
     if args.logo:
         LOGO_FILE = args.logo.expanduser().resolve()

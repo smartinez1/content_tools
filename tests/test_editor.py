@@ -5,11 +5,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from helpers import add_song, use_project
 
 import editor
+import library
 from lyrics_sync import find_ffmpeg
 
 try:
@@ -131,50 +134,66 @@ class TestMediaFunctions(unittest.TestCase):
 class TestEditApi(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        for sub in ("recordings", "wav_files", "sm_content", ".lyrics_sync"):
-            (root / sub).mkdir()
-        make_recording(root / "recordings" / "take 1.mp4", seconds=3)
-        (root / "recordings" / "notes.txt").write_text("x")
-        patches = [
-            mock.patch.object(lyrics_sync_ui, "PROJECT_ROOT", root),
-            mock.patch.object(lyrics_sync_ui, "VIDEO_DIR", root / "sm_content"),
-            mock.patch.object(lyrics_sync_ui, "AUDIO_DIR", root / "wav_files"),
-            mock.patch.object(lyrics_sync_ui, "CONFIG_DIR", root / ".lyrics_sync"),
-        ]
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
+        root = Path(self.tmp.name).resolve()  # (macOS /var -> /private/var; see the server note in the report)
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(use_project(root))
         self.root = root
+        self.song = add_song(root, "song", master=True)
+        make_recording(self.song.footage_dir / "take 1.mp4", seconds=3)
+        (self.song.footage_dir / "notes.txt").write_text("x")
+        make_recording(root / "outside.mp4", seconds=1)
         self.client = TestClient(lyrics_sync_ui.app)
+        self.base = {"song": "song", "path": "footage/take 1.mp4"}
 
-    def test_sources_list_only_videos_and_are_playable(self):
-        d = self.client.get("/api/edit-sources").json()
+    def test_sources_list_only_footage_videos_and_are_playable(self):
+        (self.song.oto_dir).mkdir(parents=True)
+        make_recording(self.song.oto_dir / "piece.mp4", seconds=1)  # Oto pieces are not edit material
+        d = self.client.get("/api/edit-sources", params={"song": "song"}).json()
         self.assertEqual([s["name"] for s in d["sources"]], ["take 1.mp4"])
+        self.assertEqual(d["sources"][0]["path"], "footage/take 1.mp4")
         self.assertTrue(d["sources"][0]["playable"])
+        self.assertEqual(d["master"], "song.wav")
         self.assertEqual(self.client.get(d["sources"][0]["url"]).status_code, 200)
+        self.assertEqual(self.client.get("/api/edit-sources", params={"song": "nope"}).status_code, 404)
 
-    def test_paths_outside_recordings_are_refused(self):
-        (self.root / "sm_content" / "x.mp4").write_bytes(b"x")
-        for bad in ("sm_content/x.mp4", "../etc/passwd", "recordings/notes.txt", "recordings/none.mp4"):
-            r = self.client.post("/api/edit-frame", json={"path": bad, "t": 0})
+    def test_the_songs_own_versions_are_not_edit_material(self):
+        from helpers import make_video
+
+        rel = "footage/song - Compose.mp4"
+        make_video(self.song.folder / rel, "108x192")
+        fresh = library.Song(self.song.folder)
+        fresh.data["compose"]["mobile"] = rel
+        fresh.save()
+        names = [s["name"] for s in self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"]]
+        self.assertEqual(names, ["take 1.mp4"])
+
+    def test_paths_outside_the_songs_footage_are_refused(self):
+        (self.song.folder / "x.mp4").write_bytes(b"x")
+        for bad in ("x.mp4", "../../outside.mp4", "../x.mp4", "footage/notes.txt", "footage/none.mp4",
+                    str(self.root / "outside.mp4")):
+            r = self.client.post("/api/edit-frame", json={"song": "song", "path": bad, "t": 0})
             self.assertIn(r.status_code, (400, 404), bad)
+        r = self.client.post("/api/edit-frame", json={"song": "../song", "path": "footage/none.mp4"})
+        self.assertIn(r.status_code, (400, 404))
+        self.assertEqual(self.client.post("/api/edit-frame", json={"path": "footage/take 1.mp4"}).status_code, 404)
 
-    def test_frame_and_settings_roundtrip(self):
-        r = self.client.post("/api/edit-frame", json={"path": "recordings/take 1.mp4", "t": 1, "zoom": 2})
+    def test_frame_and_settings_roundtrip_into_song_json(self):
+        r = self.client.post("/api/edit-frame", json={**self.base, "t": 1, "zoom": 2})
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.content.startswith(b"\xff\xd8"))
         self.assertGreater(float(r.headers["X-Upscale"]), 2.0)
         s = {"start": 0.5, "end": 2.0, "zoom": 1.5}
-        self.assertEqual(self.client.put("/api/edit-settings",
-                                         json={"path": "recordings/take 1.mp4", "settings": s}).status_code, 200)
-        got = self.client.get("/api/edit-sources").json()["sources"][0]["settings"]
+        self.assertEqual(self.client.put("/api/edit-settings", json={**self.base, "settings": s}).status_code, 200)
+        got = self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"][0]["settings"]
         self.assertEqual(got, s)
+        clip = library.Song(self.song.folder).clip_for_file("footage/take 1.mp4")
+        self.assertEqual(clip["edit"], s)
+        # saving twice does not duplicate the clip
+        self.client.put("/api/edit-settings", json={**self.base, "settings": s})
+        self.assertEqual(len(library.Song(self.song.folder).clips()), 1)
 
-    def test_export_job_writes_into_edits_atomically(self):
-        r = self.client.post("/api/edit-export", json={
-            "path": "recordings/take 1.mp4", "name": "my edit", "settings": {"start": 0, "end": 2}})
+    def test_export_job_writes_into_the_songs_edits_atomically(self):
+        r = self.client.post("/api/edit-export", json={**self.base, "name": "my edit", "settings": {"start": 0, "end": 2}})
         self.assertEqual(r.status_code, 200)
         import time
         for _ in range(200):
@@ -183,12 +202,28 @@ class TestEditApi(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertEqual(job["status"], "completed", job.get("message"))
-        out = self.root / "sm_content" / "edits" / "my edit.mp4"
+        out = self.song.folder / "exports" / "mobile" / "edits" / "my edit.mp4"
         self.assertTrue(out.is_file())
         self.assertEqual(list(out.parent.glob("*.part.*")), [])
         self.assertEqual(self.client.get(job["output_url"]).status_code, 200)
         got = editor.probe(out)
         self.assertEqual((got["width"], got["height"]), (1080, 1920))
+        # a name cannot write outside the edits folder
+        r = self.client.post("/api/edit-export",
+                             json={**self.base, "name": "../../../evil", "settings": {"start": 0, "end": 1}})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Path(r.json()["output"]).parent.as_posix(), "songs/song/exports/mobile/edits")
+
+    def test_master_sound_needs_a_master(self):
+        add_song(self.root, "mute")
+        from helpers import make_video
+
+        make_video(self.root / "songs" / "mute" / "footage" / "take.mp4", "192x108")
+        r = self.client.post("/api/edit-export", json={
+            "song": "mute", "path": "footage/take.mp4", "settings": {"audio": "master"}})
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/edit-match", json={"song": "mute", "path": "footage/take.mp4"})
+        self.assertEqual(r.status_code, 400)
 
 
 if __name__ == "__main__":

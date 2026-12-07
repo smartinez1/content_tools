@@ -11,6 +11,9 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from helpers import add_song, use_project  # noqa: E402
 
 from snippets import (
     TRANSITIONS,
@@ -211,9 +214,11 @@ class TestSnippetApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.dir = Path(cls.tmp.name)
-        make_clip(cls.dir / "song - lyrics.mp4")
-        (cls.dir / "song - Compose.mp4").write_bytes(b"not listed")
+        cls.root = Path(cls.tmp.name)
+        song = add_song(cls.root, "song", compose={"mobile": "108x192"})
+        song.exports_dir("mobile").mkdir(parents=True)
+        make_clip(song.exports_dir("mobile") / "song - lyrics.mp4")
+        add_song(cls.root, "other", compose={"mobile": "108x192"})  # no lyric video: not a source
 
     @classmethod
     def tearDownClass(cls):
@@ -225,14 +230,11 @@ class TestSnippetApi(unittest.TestCase):
             def submit(fn):
                 fn()
 
-        for target, value in {
-            "VIDEO_DIR": self.dir, "executor": Inline(), "PREVIEWS_DIR": self.dir / "previews",
-            "LOGO_FILE": self.dir / "missing-logo.png",
-        }.items():
+        self.addCleanup(use_project(self.root))
+        for target, value in {"executor": Inline(), "LOGO_FILE": self.root / "missing-logo.png"}.items():
             p = mock.patch.object(lyrics_sync_ui, target, value)
             p.start()
             self.addCleanup(p.stop)
-        (self.dir / "previews").mkdir(exist_ok=True)
         self.client = TestClient(lyrics_sync_ui.app)
 
     def test_sources_list_only_rendered_videos(self):
@@ -241,18 +243,24 @@ class TestSnippetApi(unittest.TestCase):
         self.assertAlmostEqual(data["songs"][0]["duration"], 4.0, delta=0.2)
         self.assertEqual({t["id"] for t in data["transitions"]}, set(TRANSITIONS))
         self.assertIsNone(data["logo"])
+        self.assertEqual(self.client.get("/api/snippet-sources", params={"format": "youtube"}).json()["songs"], [])
 
     def test_validation_messages(self):
         res = self.client.post("/api/snippet", json={"song_name": "nope", "config": {}})
         self.assertEqual(res.status_code, 404)
-        self.assertIn("nope - lyrics.mp4", res.json()["detail"])
+        self.assertIn("nope", res.json()["detail"])
+        res = self.client.post("/api/snippet", json={"song_name": "other", "config": {}})
+        self.assertEqual(res.status_code, 404)  # no rendered video yet
         res = self.client.post("/api/snippet", json={"song_name": "song", "config": {"start": 3, "end": 2}})
         self.assertEqual(res.status_code, 422)
         self.assertIn("after the start", res.json()["detail"])
         res = self.client.post("/api/snippet", json={"song_name": "song", "config": {"start": 1, "end": 30}})
         self.assertEqual(res.status_code, 422)
         self.assertIn("past the end", res.json()["detail"])
-        res = self.client.post("/api/snippet", json={"song_name": "../song", "config": {}})
+        res = self.client.post("/api/snippet", json={"song_name": "../nope", "config": {}})
+        self.assertEqual(res.status_code, 404)
+        # names with a path separator are never a song
+        res = self.client.post("/api/snippet", json={"song_name": "../song", "config": {"start": 3, "end": 2}})
         self.assertEqual(res.status_code, 404)
 
     def test_frame_is_a_jpeg(self):
@@ -270,11 +278,19 @@ class TestSnippetApi(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         job = lyrics_sync_ui.jobs[res.json()["job_id"]]
         self.assertEqual(job.status, "completed", job.message)
-        items = self.client.get("/api/snippets").json()["snippets"]
+        folder = self.root / "songs" / "song" / "exports" / "mobile" / "snippets"
+        self.assertEqual(len(list(folder.glob("*.mp4"))), 1)
+        items = self.client.get("/api/snippets", params={"song": "song"}).json()["snippets"]
         self.assertEqual(len(items), 1)
         self.assertIn("snippet 00m00.50s-00m02.00s", items[0]["name"])
+        self.assertEqual(items[0]["song"], "song")
+        self.assertEqual(len(self.client.get("/api/snippets").json()["snippets"]), 1)  # all songs
+        self.assertEqual(self.client.get("/api/snippets", params={"song": "other"}).json()["snippets"], [])
         self.assertEqual(self.client.get(items[0]["url"]).status_code, 200)
-        self.assertEqual(self.client.get("/api/video/snippet/..%2Fsong%20-%20lyrics.mp4").status_code, 404)
+        self.assertEqual(self.client.get(job.output_url).status_code, 200)
+        self.assertEqual(
+            self.client.get("/api/video/snippet/..%2F..%2Fsong%20-%20lyrics.mp4", params={"song": "song"}).status_code, 404)
+        self.assertEqual(self.client.get("/api/video/snippet/x.mp4", params={"song": "../other"}).status_code, 404)
 
     def test_transition_preview_goes_to_previews(self):
         res = self.client.post("/api/snippet-preview", json={"song_name": "song", "config": {"start": 0, "end": 3}})
@@ -282,6 +298,7 @@ class TestSnippetApi(unittest.TestCase):
         self.assertEqual(job.status, "completed", job.message)
         self.assertTrue(job.output_url.startswith("/api/video/preview/"))
         self.assertEqual(self.client.get(job.output_url).status_code, 200)
+        self.assertTrue((self.root / ".content_tools" / "previews").is_dir())
 
 
 if __name__ == "__main__":
