@@ -375,8 +375,13 @@ def export(src: Path, output: Path, settings: dict, info: dict, *, master: Path 
     use_master = s["audio"] == "master" and master is not None and master_position is not None
     if use_master:
         cmd += ["-ss", f"{max(0.0, master_position):.3f}", "-t", f"{length:.3f}", "-i", str(master)]
-    cmd += ["-map", "0:v:0", "-vf",
-            build_filter(s, info, ass_file=ass_file, safe_area=safe_area, out_w=out_w, out_h=out_h)]
+    vf = build_filter(s, info, ass_file=ass_file, safe_area=safe_area, out_w=out_w, out_h=out_h)
+    if s["fade_in"]:  # the picture fades up from black with the sound
+        vf += f",fade=t=in:st=0:d={min(s['fade_in'], length):.3f}"
+    if s["fade_out"]:
+        d = min(s["fade_out"], length)
+        vf += f",fade=t=out:st={max(0.0, length - d):.3f}:d={d:.3f}"
+    cmd += ["-map", "0:v:0", "-vf", vf]
     if s["audio"] == "mute" or (not use_master and not info.get("has_audio")):
         cmd += ["-an"]
     else:

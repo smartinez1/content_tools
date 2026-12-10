@@ -21,6 +21,8 @@
     btnLook: $("btnEditLook"), lookSummary: $("editLookSummary"), fx: $("editFx"), captions: $("editCaptions"), safeArea: $("editSafeArea"),
     nudge: $("editNudge"), nudgeVal: $("editNudgeVal"), nudgeGroup: $("editNudgeGroup"), lookNote: $("editLookNote"),
     btnPreview: $("btnEditPreview"),
+    beatLock: $("editBeatLock"), beatGrid: $("editBeatGrid"), beatInfo: $("editBeatInfo"), beatCanvas: $("editBeats"),
+    songMeta: $("editSongMeta"), fadeNote: $("editFadeNote"),
     btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
     fadeIn: $("editFadeIn"), fadeOut: $("editFadeOut"),
     name: $("editName"), outDir: $("editOutDir"), btnExport: $("btnEditExport"),
@@ -44,6 +46,8 @@
   let jobTimer = null, jobId = null;
   let shotTimer = null, saveTimer = null, shotSeq = 0;
   let stripCtl = null;
+  let beats = []; // the recording's beat times (seconds), steady grid from /api/edit-beats
+  let beatSeq = 0;
 
   const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
   const fullRegion = () => (cur ? [0, 0, cur.width - (cur.width % 2), cur.height - (cur.height % 2)] : [0, 0, 0, 0]);
@@ -152,7 +156,111 @@
       fade_in: Number(els.fadeIn.value) || 0, fade_out: Number(els.fadeOut.value) || 0,
       fx: els.fx.checked, captions: els.captions.checked, safe_area: els.safeArea.checked,
       lyrics_nudge: Number(els.nudge.value) || 0,
+      beat_lock: els.beatLock.checked, beat_grid: Number(els.beatGrid.value) || 1,
     };
+  }
+
+  // ---------------- beat lock ----------------
+  const beatPeriod = () => (beats.length > 1 ? (beats[beats.length - 1] - beats[0]) / (beats.length - 1) : 0);
+  const gridStep = () => Number(els.beatGrid.value) || 1;
+  const locked = () => els.beatLock.checked && beats.length > 1;
+  // the times In / Out snap to: every beat, every half beat or every bar
+  function snapPoints() {
+    const step = gridStep();
+    if (step === 1) return beats;
+    if (step < 1) return beats.flatMap((b, i) => (i + 1 < beats.length ? [b, (b + beats[i + 1]) / 2] : [b]));
+    return beats.filter((_, i) => i % step === 0);
+  }
+  function snap(t) {
+    if (!locked()) return t;
+    const pts = snapPoints();
+    let lo = 0, hi = pts.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (pts[mid] < t) lo = mid; else hi = mid; }
+    return Math.abs(pts[lo] - t) <= Math.abs(pts[hi] - t) ? pts[lo] : pts[hi];
+  }
+  const stepSeconds = () => (locked() ? beatPeriod() * gridStep() : NUDGE);
+  const snapFade = (v) => {
+    const p = beatPeriod();
+    return locked() && p > 0 ? Math.round(clamp(v, 0, 10) / p) * p : v;
+  };
+  const round2 = (v) => Math.round(v * 100) / 100;
+  function snapFades() {
+    for (const el of [els.fadeIn, els.fadeOut]) el.value = round2(snapFade(Number(el.value) || 0));
+  }
+  function drawBeats() {
+    const c = els.beatCanvas;
+    const d = duration();
+    const w = c.clientWidth, h = c.clientHeight;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.max(1, Math.round(w * dpr));
+    c.height = Math.max(1, Math.round(h * dpr));
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, c.width, c.height);
+    if (!(d > 0) || beats.length < 2 || !w) return;
+    const dense = (w / beats.length) < 3; // too crowded for single beats: bars only
+    g.fillStyle = "rgba(255,255,255,0.28)";
+    beats.forEach((b, i) => {
+      const bar = i % 4 === 0;
+      if (dense && !bar) return;
+      const x = Math.round((b / d) * w * dpr);
+      g.fillRect(x, bar ? 0 : c.height * 0.55, Math.max(1, dpr), bar ? c.height : c.height * 0.45);
+    });
+  }
+  function showBeatInfo(state) {
+    const p = beatPeriod();
+    els.beatInfo.textContent = state || (p ? `${(60 / p).toFixed(1)} BPM · ${beats.length} beats` : "no clear beat");
+    els.beatLock.disabled = !p && !state;
+  }
+  async function loadBeats() {
+    const seq = ++beatSeq;
+    const target = cur;
+    beats = [];
+    drawBeats();
+    if (!target) { showBeatInfo(""); return; }
+    showBeatInfo("finding the beat...");
+    try {
+      const r = await fetch(`/api/edit-beats?song=${encodeURIComponent(song())}&path=${encodeURIComponent(target.path)}`);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      const g = await r.json();
+      if (seq !== beatSeq || cur !== target) return;
+      beats = g.beats || [];
+    } catch (e) {
+      if (seq !== beatSeq) return;
+      beats = [];
+      showBeatInfo(String(e.message || e).slice(0, 60));
+      return;
+    }
+    showBeatInfo();
+    drawBeats();
+    // a recording not edited yet fades in and out over one beat; a locked one keeps its cuts on the beat
+    const sv = cur.settings || {};
+    if (sv.fade_in === undefined && sv.fade_out === undefined && beatPeriod()) {
+      els.fadeIn.value = els.fadeOut.value = round2(beatPeriod());
+    }
+    if (locked()) { snapRange(); snapFades(); }
+    changed();
+  }
+  function snapRange() {
+    const step = stepSeconds();
+    const s0 = snap(tval(els.start));
+    let e0 = snap(tval(els.end));
+    if (e0 <= s0) e0 = snap(s0 + step);
+    els.start.value = fmt(s0);
+    els.end.value = fmt(Math.min(e0, duration() || e0));
+  }
+  async function loadSongMeta() {
+    els.songMeta.textContent = "";
+    const name = song();
+    if (!name || !data?.master) return;
+    els.songMeta.textContent = "analysing the song...";
+    try {
+      const r = await fetch(`/api/library/songs/${encodeURIComponent(name)}/analysis`);
+      if (!r.ok) throw new Error();
+      const a = await r.json();
+      if (song() !== name) return;
+      els.songMeta.textContent = [a.bpm ? `Song ${a.bpm} BPM` : "Song tempo unclear", a.key, a.duration ? fmt(a.duration).replace(/\.\d+$/, "") : null]
+        .filter(Boolean).join(" · ");
+    } catch (_) { els.songMeta.textContent = ""; }
   }
 
   let jumpTo = null; // source time of the next lyric line, for the "Jump" button
@@ -221,20 +329,24 @@
 
   function updateLength() {
     const len = tval(els.end) - tval(els.start);
-    els.length.textContent = len > 0 ? `${len.toFixed(2)} s` : "";
+    const p = beatPeriod();
+    els.length.textContent = len > 0
+      ? `${len.toFixed(2)} s` + (p ? ` · ${(len / p).toFixed(len / p >= 10 ? 0 : 1)} beats (${(len / p / 4).toFixed(1)} bars)` : "")
+      : "";
     stripCtl?.draw();
   }
   const changed = () => { drawCrop(); updateLength(); syncLookControls(); shotSoon(); saveSoon(); };
 
   function setTime(which, value) {
     const d = duration() || Infinity;
-    const v = clamp(Number.isFinite(Number(value)) ? Number(value) : parseTime(value) || 0, 0, d);
+    const v = clamp(snap(clamp(Number.isFinite(Number(value)) ? Number(value) : parseTime(value) || 0, 0, d)), 0, d);
+    const gap = locked() ? stepSeconds() : 5;
     if (which === "start") {
       els.start.value = fmt(v);
-      if (tval(els.end) <= v) els.end.value = fmt(Math.min(d, v + 5));
+      if (tval(els.end) <= v) els.end.value = fmt(snap(Math.min(d, v + gap)));
     } else {
       els.end.value = fmt(v);
-      if (tval(els.start) >= v) els.start.value = fmt(Math.max(0, v - 5));
+      if (tval(els.start) >= v) els.start.value = fmt(snap(Math.max(0, v - gap)));
     }
     changed();
   }
@@ -261,6 +373,7 @@
       return;
     }
     els.outDir.textContent = data.output;
+    loadSongMeta();
     const masterRadio = document.querySelector('input[name="editAudio"][value="master"]');
     if (masterRadio) {
       masterRadio.disabled = !data.master;
@@ -310,6 +423,8 @@
     els.captions.checked = !!sv.captions;
     els.safeArea.checked = !!sv.safe_area;
     els.nudge.value = sv.lyrics_nudge ?? 0;
+    els.beatLock.checked = sv.beat_lock !== false; // on unless switched off for this video
+    els.beatGrid.value = String(sv.beat_grid ?? 1);
     els.lookSummary.textContent = describeLook();
     const radio = document.querySelector(`input[name="editAudio"][value="${sv.audio || "recording"}"]`);
     if (radio) radio.checked = true;
@@ -329,6 +444,7 @@
     syncLookControls();
     drawCrop();
     updateLength();
+    loadBeats();
     if (src.video) window.pickVideo?.(src.video); // the header's video follows the recording
   }
 
@@ -566,13 +682,26 @@
     stripCtl = RangeStrip.create({
       strip: els.strip, sel: els.stripSel, head: els.stripHead, video: els.video,
       duration, range: () => [tval(els.start), tval(els.end)],
-      setRange: (s, e) => { els.start.value = fmt(s); els.end.value = fmt(e); updateLength(); },
+      setRange: (s, e) => {
+        const [s0, e0] = [tval(els.start), tval(els.end)];
+        if (locked()) {
+          const moved = Math.abs((e - s) - (e0 - s0)) < 1e-6; // same length: the whole selection moves
+          const min = stepSeconds();
+          if (moved) { const ns = snap(s); e = ns + (e0 - s0); s = ns; }
+          else if (Math.abs(s - s0) > 1e-6) s = Math.min(snap(s), e0 - min);
+          else e = Math.max(snap(e), s0 + min);
+        }
+        els.start.value = fmt(s); els.end.value = fmt(e); updateLength();
+      },
     });
     // dragging the selection saves once, when the mouse is released
     els.stripSel.addEventListener("pointerup", changed);
     RangeStrip.player({ video: els.video, button: els.btnRange, range: () => [tval(els.start), tval(els.end)], loop: () => els.loop.checked });
     els.video.addEventListener("timeupdate", () => stripCtl.draw());
-    els.video.addEventListener("loadedmetadata", () => { stripCtl.draw(); shotSoon(); });
+    els.video.addEventListener("loadedmetadata", () => { stripCtl.draw(); drawBeats(); shotSoon(); });
+    window.addEventListener("resize", drawBeats);
+    els.beatLock.addEventListener("change", () => { if (locked()) { snapRange(); snapFades(); } changed(); });
+    els.beatGrid.addEventListener("change", () => { if (locked()) snapRange(); changed(); });
 
     els.source.addEventListener("change", () => select(data.sources.find((s) => s.path === els.source.value) || null));
     els.btnRefresh.addEventListener("click", load);
@@ -591,16 +720,16 @@
     els.btnShot.addEventListener("click", shot);
     els.btnJump.addEventListener("click", () => { if (jumpTo !== null) els.video.currentTime = jumpTo; });
     [els.reels, els.safe].forEach((c) => c.addEventListener("change", drawOverlay));
-    [els.fadeIn, els.fadeOut].forEach((c) => c.addEventListener("change", changed));
+    [els.fadeIn, els.fadeOut].forEach((c) => c.addEventListener("change", () => { snapFades(); changed(); }));
     els.start.addEventListener("change", () => setTime("start", tval(els.start)));
     els.end.addEventListener("change", () => setTime("end", tval(els.end)));
     document.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => {
       const now = els.video.currentTime || 0;
       switch (b.dataset.edit) {
-        case "start-": setTime("start", tval(els.start) - NUDGE); break;
-        case "start+": setTime("start", tval(els.start) + NUDGE); break;
-        case "end-": setTime("end", tval(els.end) - NUDGE); break;
-        case "end+": setTime("end", tval(els.end) + NUDGE); break;
+        case "start-": setTime("start", tval(els.start) - stepSeconds() * 1.0001); break;
+        case "start+": setTime("start", tval(els.start) + stepSeconds() * 1.0001); break;
+        case "end-": setTime("end", tval(els.end) - stepSeconds() * 1.0001); break;
+        case "end+": setTime("end", tval(els.end) + stepSeconds() * 1.0001); break;
         case "start-now": setTime("start", now); break;
         case "end-now": setTime("end", now); break;
       }

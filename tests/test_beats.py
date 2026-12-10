@@ -1,0 +1,116 @@
+"""Beat grid of a recording, song analysis and the picture fades of an edit export."""
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import numpy as np
+from helpers import add_song, use_project
+
+import audio_analysis
+from lyrics_sync import find_ffmpeg
+
+try:
+    from fastapi.testclient import TestClient
+
+    import lyrics_sync_ui
+except Exception:
+    TestClient = None
+
+
+def click_track(path: Path, bpm: float = 120.0, seconds: float = 24.0, offset: float = 0.3):
+    """A wav with a short noise burst on every beat."""
+    sr = 22050
+    y = np.zeros(int(sr * seconds), dtype=np.float32)
+    rng = np.random.default_rng(1)
+    t = offset
+    while t < seconds - 0.1:
+        i = int(t * sr)
+        y[i:i + 800] += (rng.standard_normal(800) * np.hanning(800)).astype(np.float32)
+        t += 60.0 / bpm
+    pcm = (np.clip(y, -1, 1) * 32767).astype("<i2").tobytes()
+    subprocess.run([find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-f", "s16le", "-ar", str(sr), "-ac", "1",
+                    "-i", "pipe:0", str(path)], input=pcm, check=True)
+    return path
+
+
+class TestBeatGrid(unittest.TestCase):
+    def test_steady_grid_from_a_click_track(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = click_track(Path(tmp) / "c.wav", bpm=120, offset=0.3)
+            g = audio_analysis.beat_grid(wav, Path(tmp) / "cache")
+            self.assertTrue(g["regular"])
+            self.assertAlmostEqual(g["bpm"], 120, delta=1.5)
+            gaps = np.diff(g["beats"])
+            self.assertTrue(np.allclose(gaps, gaps[0], atol=1e-3))
+            # the grid lands on the clicks (0.3 + k * 0.5 s), within a few ms
+            first = g["beats"][0]
+            self.assertLess(min(abs(((first - 0.3) + 0.25) % 0.5 - 0.25), 1), 0.03)
+            self.assertEqual(audio_analysis.beat_grid(wav, Path(tmp) / "cache"), g)  # served from the cache
+
+    def test_analyse_track(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = audio_analysis.analyse_track(click_track(Path(tmp) / "c.wav", bpm=100, seconds=20))
+            self.assertAlmostEqual(a["duration"], 20, delta=0.2)
+            self.assertAlmostEqual(a["bpm"], 100, delta=2)
+
+    def test_too_short_has_no_beats(self):
+        self.assertEqual(audio_analysis.fit_grid(np.zeros(1000), np.array([0.1, 0.2]))["beats"], [])
+
+
+class TestFades(unittest.TestCase):
+    def test_export_fades_the_picture_in_and_out(self):
+        from helpers import make_video
+
+        import editor
+
+        ff = find_ffmpeg()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = make_video(Path(tmp) / "s.mp4", size="192x108", seconds=4)
+            out = Path(tmp) / "o.mp4"
+            editor.export(src, out, {"start": 0, "end": 4, "fade_in": 0.6, "fade_out": 0.6}, editor.probe(src, ff),
+                          fast=True, out_w=108, out_h=192)
+
+            def level(t):
+                r = subprocess.run([ff, "-v", "error", "-ss", str(t), "-i", str(out), "-frames:v", "1", "-vf",
+                                    "scale=8:8,format=gray", "-f", "rawvideo", "-"], capture_output=True)
+                return sum(r.stdout) / max(1, len(r.stdout))
+
+            self.assertLess(level(0), 5)
+            self.assertGreater(level(2), 30)
+            self.assertLess(level(3.95), level(2) / 2)
+
+
+@unittest.skipIf(TestClient is None, "fastapi not installed")
+class TestApi(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.stop = use_project(self.root)
+        self.song = add_song(self.root, "song", lyrics="[Verse]\nhola\n", master=True)
+        self.client = TestClient(lyrics_sync_ui.app)
+
+    def tearDown(self):
+        self.stop()
+        self.tmp.cleanup()
+
+    def test_analysis_is_kept_in_song_json(self):
+        click_track(self.song.master, bpm=110, seconds=15)
+        r = self.client.get("/api/library/songs/song/analysis")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertAlmostEqual(r.json()["bpm"], 110, delta=2)
+        detail = self.client.get("/api/library/songs/song").json()
+        self.assertEqual(detail["analysis"]["bpm"], r.json()["bpm"])
+
+    def test_analysis_needs_a_master(self):
+        add_song(self.root, "bare", lyrics="[Verse]\nhola\n")
+        self.assertEqual(self.client.get("/api/library/songs/bare/analysis").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
