@@ -259,6 +259,8 @@
       files: files.map((s) => s.name),
       reencode: els.reencode.checked,
       target,
+      video: (typeof selectedVideo === "function" && selectedVideo()?.format === target && selectedVideo()?.kind === "lyric")
+        ? selectedVideo().id : undefined,
       use_master: useMaster,
     };
     if (useMaster) payload.audio_start = els.audioAuto.checked ? "auto" : Number(els.audioStart.value) || 0;

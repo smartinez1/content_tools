@@ -233,6 +233,14 @@ class Song:
         self.data["videos"] = [v for v in self.videos() if v.get("id") != vid]
         return len(self.videos()) != before
 
+    def is_reference(self, v: dict) -> bool:
+        """Is this the video the lyric timings were measured on (so it needs no offset detection)?"""
+        ref = self.data.get("timings_ref")
+        if ref:
+            return ref == v.get("id")
+        main = self.default_video("mobile") or self.default_video("youtube")
+        return bool(main) and main.get("id") == v.get("id")
+
     def video_source(self, v: dict | None) -> Path | None:
         try:
             p = self.path((v or {}).get("source"))
@@ -370,7 +378,9 @@ class Song:
             "oto_pieces": len(oto),
             "clips": len(self.clips()),
             "videos": [{"id": v.get("id"), "tag": v.get("tag"), "format": v.get("format"), "kind": v.get("kind"),
-                        "source": bool(self.video_source(v)), "rendered": bool(self.video_export(v))}
+                        "source": bool(self.video_source(v)), "rendered": bool(self.video_export(v)),
+                        "has_look": bool(v.get("look")), "reference": self.is_reference(v),
+                        "path": v.get("source")}
                        for v in self.videos()],
             "untracked": len(self.untracked_footage()),
         }

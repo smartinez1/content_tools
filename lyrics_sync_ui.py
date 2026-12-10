@@ -238,6 +238,14 @@ def _find_source(song_name: str | None, fmt: str = DEFAULT_FORMAT, video: str | 
     return song.video_source(v)
 
 
+def _lyric_vctx(song_name, video, fmt_value, what: str):
+    """Like ``_vctx`` for endpoints that need a lyric video's source (an edit video is framed in the Edit tab)."""
+    song, v, fmt = _vctx(song_name, video, fmt_value)
+    if v is not None and v.get("kind") == "edit":
+        raise HTTPException(status_code=400, detail=f"{what} works on lyric videos; this is an edit video (use the Edit tab).")
+    return song, v, fmt
+
+
 def _vctx(song_name: str | None, video: str | None = None, fmt_value=None):
     """``(song, video dict | None, format id)`` for a request. An explicit ``video`` id wins (and says
     the format); without one the format's default lyric video is meant."""
@@ -440,7 +448,7 @@ _FX_FRAME_SLOTS = threading.BoundedSemaphore(2)
 @app.post("/api/fx-frame")
 def fx_frame(payload: dict = Body(...)):
     """Render one source frame with the Lo-Fi stack applied (JPEG) for fast knob tuning."""
-    song, vid, fmt = _vctx(payload.get("song_name"), payload.get("video"), payload.get("format"))
+    song, vid, fmt = _lyric_vctx(payload.get("song_name"), payload.get("video"), payload.get("format"), "Effect frames")
     video = song.video_source(vid)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
@@ -476,7 +484,7 @@ def fx_frame(payload: dict = Body(...)):
 def fx_clip(payload: dict = Body(...)):
     """A short, low-resolution animation (WebP, or GIF as a fallback) of the Lo-Fi stack so audio-reactive effects are visible."""
     song_name = payload.get("song_name")
-    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    song, vid, fmt = _lyric_vctx(song_name, payload.get("video"), payload.get("format"), "Effect clips")
     video = song.video_source(vid)
     if not video:
         raise HTTPException(
@@ -814,7 +822,7 @@ def start_align(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="song_name required")
 
     # Check everything up front so the user gets a precise message instead of a failed job.
-    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    song, vid, fmt = _lyric_vctx(song_name, payload.get("video"), payload.get("format"), "Aligning")
     video = song.video_source(vid)
     lyrics_path = song.lyrics
     wav = song.master
@@ -906,7 +914,7 @@ def get_safe_area():
 @app.post("/api/preview")
 def start_preview(payload: dict = Body(...)):
     song_name = payload.get("song_name")
-    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    song, vid, fmt = _lyric_vctx(song_name, payload.get("video"), payload.get("format"), "Previews")
     style_dict, aesthetics_dict, safe_raw = _look_payload(payload, vid, fmt)
     apply_lofi = payload.get("apply_lofi", True)
     ref = FORMATS[fmt]["ref"]
@@ -1017,7 +1025,7 @@ def start_preview(payload: dict = Body(...)):
 @app.post("/api/render")
 def start_render(payload: dict = Body(...)):
     song_name = payload.get("song_name")
-    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    song, vid, fmt = _lyric_vctx(song_name, payload.get("video"), payload.get("format"), "Renders")
     style_dict, aesthetics_dict, safe_raw = _look_payload(payload, vid, fmt)
     saved_fx = look_of(vid, fmt)["aesthetics"] or {}
     lofi_mode = bool(payload["lofi_mode"]) if "lofi_mode" in payload else bool(saved_fx.get("enabled", True))
@@ -1518,7 +1526,11 @@ def start_stitch(payload: dict = Body(...)):
             os.replace(scratch, output)
             # the joined video becomes the song's version for that format
             fresh = library.Song(owner.folder)
-            fresh.set_compose(target, fresh.rel(output))
+            vid = fresh.video(payload.get("video")) if payload.get("video") else None
+            if vid is not None and vid.get("format") == target and vid.get("kind") == "lyric":
+                vid["source"] = fresh.rel(output)  # the selected video, when it is of that format
+            else:
+                fresh.set_compose(target, fresh.rel(output))
             fresh.save()
             result["output"] = str(output)
             job.status = "completed"
@@ -1913,7 +1925,7 @@ def put_edit_settings(payload: dict = Body(...)):
     except RuntimeError:
         pass
     owner.save()
-    return {"ok": True}
+    return {"ok": True, "video": ev["id"]}
 
 
 def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job: "Job", scratch: Path, output: Path, *,

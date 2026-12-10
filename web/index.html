@@ -19,16 +19,22 @@
     <nav class="tab-bar" role="tablist">
       <button class="tab-btn" data-tab="songs" role="tab">Songs</button>
       <button class="tab-btn active" data-tab="studio" role="tab">Studio</button>
+      <button class="tab-btn" data-tab="look" role="tab">Look</button>
       <button class="tab-btn" data-tab="snippets" role="tab">Snippets</button>
       <button class="tab-btn" data-tab="stitch" role="tab">Stitch</button>
       <button class="tab-btn" data-tab="edit" role="tab">Edit</button>
     </nav>
     <div class="song-bar" id="studioSongBar">
-      <div class="fmt-switch" id="formatSwitch" role="group" aria-label="Output format"></div>
+      <div class="fmt-switch" id="formatSwitch" role="group" aria-label="Output format" hidden></div>
       <label for="songSelect">Song:</label>
       <select id="songSelect">
         <option value="">Loading songs...</option>
       </select>
+      <label for="videoSelect">Video:</label>
+      <select id="videoSelect" title="Each song can hold several tagged videos (mobile / YouTube), each with its own look">
+        <option value="">(no videos)</option>
+      </select>
+      <span id="videoBadge" class="status-badge" title="The format of the selected video"></span>
       <button id="btnRealign" class="btn-subtle studio-only" title="Force re-align words with Whisper">⚡ Re-align</button>
       <div id="songStatusBadge" class="status-badge studio-only">Ready</div>
     </div>
@@ -37,6 +43,8 @@
   <main class="studio-layout">
     <!-- Left Column: Video stage & Subtitle line list -->
     <section class="stage-pane">
+      <div id="studioStageSlot">
+      <div id="stageBlock">
       <div class="video-container" id="videoContainer">
         <video id="mainVideo" playsinline preload="auto"></video>
         <!-- Server-rendered frame / clip with the Lo-Fi effects applied, laid exactly over the video -->
@@ -56,6 +64,8 @@
         <span id="timeDisplay" class="time-readout">00:00 / 00:00</span>
         <input type="range" id="timelineSlider" class="timeline-slider" min="0" max="100" step="0.05" value="0">
       </div>
+      </div>
+      </div>
 
       <!-- Clickable Line Timeline -->
       <div class="lines-card">
@@ -69,8 +79,86 @@
       </div>
     </section>
 
-    <!-- Right Column: Subtitle Styling Controls & Render triggers -->
+    <!-- Right Column: render triggers (the look itself is edited in the Look tab) -->
     <aside class="control-panel">
+      <div class="panel-section" id="studioLookNote">
+        <div class="section-title"><span>Look</span></div>
+        <p class="fx-note" id="studioLookText">The caption style, effects and safe area belong to the selected video.</p>
+        <button id="btnOpenLook" class="btn-secondary" type="button">Edit the look</button>
+      </div>
+
+      <!-- Subtitle timing stays with the lyrics -->
+            <div class="panel-section lyric-only">
+        <div class="section-title">Subtitle Timing</div>
+        <div class="control-group">
+          <label for="timeOffset">Offset (<span id="timeOffsetVal">0.00</span>s)</label>
+          <input type="range" id="timeOffset" min="-5" max="5" step="0.01" value="0">
+        </div>
+        <div class="offset-row">
+          <button type="button" id="offsetMinus" class="btn-secondary">&minus;0.1s</button>
+          <button type="button" id="offsetPlus" class="btn-secondary">+0.1s</button>
+          <button type="button" id="offsetReset" class="btn-secondary">Reset</button>
+        </div>
+        <div class="offset-row" id="offsetDetectRow" hidden>
+          <button type="button" id="btnDetectOffset" class="btn-secondary" title="Compares this video's sound with the mobile video the lyrics were aligned on">&#127911; Detect from the reference video</button>
+        </div>
+        <p class="fine-print" id="offsetDetectStatus" hidden></p>
+        <p class="fine-print">Moves every caption earlier (&minus;) or later (+) in the player and in previews/renders. The lyric line times above are not changed. Saved per song on the server.</p>
+      </div>
+
+      <!-- Effects & Motion -->
+      <!-- Actions & Render progress -->
+      <div class="panel-section action-section lyric-only">
+        <div class="action-buttons-column">
+          <button id="btnPreview10s" class="btn-secondary">🎬 Render 10s Lo-Fi Preview</button>
+          <div class="grid-2">
+            <button id="btnRenderFull" class="btn-primary">🔥 Render Full (Lo-Fi)</button>
+            <button id="btnRenderClean" class="btn-subtle-render">✨ Render Clean</button>
+          </div>
+        </div>
+
+        <!-- Job monitor -->
+        <div id="jobCard" class="job-card" style="display: none;">
+          <div class="job-card-header">
+            <span id="jobTitle" class="job-title">Processing...</span>
+            <button id="btnCancelJob" class="btn-tiny btn-danger">Cancel</button>
+          </div>
+          <div class="progress-bar-container">
+            <div id="jobProgressBar" class="progress-bar-fill" style="width: 0%;"></div>
+          </div>
+          <p id="jobMessage" class="job-message">Starting pipeline...</p>
+          <div id="jobOutputLinks" class="job-links"></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Look: caption style, Lo-Fi effects and safe area of the selected video -->
+  <main class="studio-layout look-layout" id="lookLayout" data-tab-layout="look" hidden>
+    <section class="stage-pane">
+      <div id="lookStageSlot"></div>
+      <div id="lookEditStage" class="lines-card" hidden>
+        <div class="lines-card-header"><h3>Edit video preview</h3><span class="lines-meta" id="lookEditMeta"></span></div>
+        <div class="edit-look-stage">
+          <img id="lookEditFrame" alt="" hidden>
+          <p class="placeholder-msg" id="lookEditMsg">Rendering the preview...</p>
+        </div>
+        <div class="transport-controls">
+          <span class="time-label">Time</span>
+          <span id="lookEditTime" class="time-readout">0:00</span>
+          <input type="range" id="lookEditSlider" class="timeline-slider" min="0" max="100" step="0.05" value="0">
+        </div>
+      </div>
+    </section>
+    <aside class="control-panel">
+      <div class="panel-section" id="lookVideoCard">
+        <div class="section-title"><span id="lookVideoTitle">Look</span><span class="save-status" id="lookSaveStatus"></span></div>
+        <label class="switch-label"><input type="checkbox" id="lookCaptions" checked> Lyrics on this video</label>
+        <div class="stitch-folder-row">
+          <select id="lookCopyFrom" class="full-select"><option value="">Copy the look from...</option></select>
+          <button id="btnLookCopy" class="btn-secondary" type="button">Copy</button>
+        </div>
+      </div>
       <!-- Presets bar -->
       <div class="panel-section">
         <div class="section-title">
@@ -191,25 +279,6 @@
 
       <!-- Global timing offset -->
       <div class="panel-section">
-        <div class="section-title">Subtitle Timing</div>
-        <div class="control-group">
-          <label for="timeOffset">Offset (<span id="timeOffsetVal">0.00</span>s)</label>
-          <input type="range" id="timeOffset" min="-5" max="5" step="0.01" value="0">
-        </div>
-        <div class="offset-row">
-          <button type="button" id="offsetMinus" class="btn-secondary">&minus;0.1s</button>
-          <button type="button" id="offsetPlus" class="btn-secondary">+0.1s</button>
-          <button type="button" id="offsetReset" class="btn-secondary">Reset</button>
-        </div>
-        <div class="offset-row" id="offsetDetectRow" hidden>
-          <button type="button" id="btnDetectOffset" class="btn-secondary" title="Compares this video's sound with the mobile video the lyrics were aligned on">&#127911; Detect from mobile video</button>
-        </div>
-        <p class="fine-print" id="offsetDetectStatus" hidden></p>
-        <p class="fine-print">Moves every caption earlier (&minus;) or later (+) in the player and in previews/renders. The lyric line times above are not changed. Saved per song on the server.</p>
-      </div>
-
-      <!-- Effects & Motion -->
-      <div class="panel-section">
         <div class="section-title">Motion & Karaoke</div>
         <div class="grid-2">
           <div class="control-group">
@@ -291,29 +360,6 @@
         </div>
       </div>
 
-      <!-- Actions & Render progress -->
-      <div class="panel-section action-section">
-        <div class="action-buttons-column">
-          <button id="btnPreview10s" class="btn-secondary">🎬 Render 10s Lo-Fi Preview</button>
-          <div class="grid-2">
-            <button id="btnRenderFull" class="btn-primary">🔥 Render Full (Lo-Fi)</button>
-            <button id="btnRenderClean" class="btn-subtle-render">✨ Render Clean</button>
-          </div>
-        </div>
-
-        <!-- Job monitor -->
-        <div id="jobCard" class="job-card" style="display: none;">
-          <div class="job-card-header">
-            <span id="jobTitle" class="job-title">Processing...</span>
-            <button id="btnCancelJob" class="btn-tiny btn-danger">Cancel</button>
-          </div>
-          <div class="progress-bar-container">
-            <div id="jobProgressBar" class="progress-bar-fill" style="width: 0%;"></div>
-          </div>
-          <p id="jobMessage" class="job-message">Starting pipeline...</p>
-          <div id="jobOutputLinks" class="job-links"></div>
-        </div>
-      </div>
     </aside>
   </main>
 
@@ -473,6 +519,21 @@
           <button id="btnSongsSaveLyrics" class="btn-secondary" type="button">Save lyrics</button>
         </div>
         <p class="fx-note" id="songsLyricsNote">After changing the text, run Re-align in the Studio.</p>
+      </div>
+
+      <div class="panel-section" id="songsSecVideos" hidden>
+        <div class="section-title"><span>Videos of this song</span></div>
+        <p class="fx-note">Each video has a format, a source file, its own look and its own exports. The header's Video picker chooses the one every tab works on.</p>
+        <div id="songsVideos" class="songs-list"></div>
+        <div class="songs-newvideo">
+          <select id="nvFormat" class="full-select"><option value="mobile">Mobile 9:16</option><option value="youtube">YouTube 16:9</option></select>
+          <select id="nvKind" class="full-select"><option value="lyric">Lyric video</option><option value="edit">Edit (recording)</option></select>
+          <input type="text" id="nvTag" class="text-input" placeholder="Tag (e.g. main, 4k, fl-studio)" spellcheck="false">
+          <select id="nvSource" class="full-select"><option value="">Source: none yet</option></select>
+          <select id="nvLook" class="full-select"><option value="default">Start from the format's default look</option></select>
+          <button id="btnNewVideo" class="btn-secondary" type="button">+ New video</button>
+        </div>
+        <p class="fx-note" id="nvNote"></p>
       </div>
 
       <div class="panel-section" id="songsSecFootage" hidden>
@@ -655,7 +716,8 @@
 
       <div class="panel-section">
         <div class="section-title"><span>Look</span></div>
-        <select id="editLook" class="full-select"><option value="studio">Same as Studio</option></select>
+        <p class="fx-note" id="editLookSummary">The caption style and effects of this video are set in the Look tab.</p>
+        <button id="btnEditLook" class="btn-secondary" type="button">Edit the look</button>
         <div class="edit-toggles edit-looks">
           <label><input type="checkbox" id="editFx"> Lo-Fi effects</label>
           <label><input type="checkbox" id="editCaptions"> Lyrics</label>

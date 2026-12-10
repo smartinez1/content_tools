@@ -1,6 +1,9 @@
 // content_tools Studio - Frontend Application with Lo-Fi Emo-Trap Engine
 
 let currentSong = null;
+let currentVideo = null; // id of the selected video of the song ("mobile-main", "youtube-4k", ...)
+let videoList = []; // the selected song's videos (from /api/library)
+let libSongs = []; // every song of the library with its videos
 let timings = [];
 let presets = {};
 let activeJobPollInterval = null;
@@ -56,6 +59,8 @@ let fxSchema = null;
 
 // DOM elements
 const songSelect = document.getElementById("songSelect");
+const videoSelect = document.getElementById("videoSelect");
+const videoBadge = document.getElementById("videoBadge");
 const songStatusBadge = document.getElementById("songStatusBadge");
 const btnRealign = document.getElementById("btnRealign");
 const mainVideo = document.getElementById("mainVideo");
@@ -146,7 +151,9 @@ let formats = BUILTIN_FORMATS;
 let FORMAT = formats[0];
 let RW = FORMAT.ref_w;
 let RH = FORMAT.ref_h;
-const fmtQuery = () => `format=${encodeURIComponent(FORMAT.id)}`;
+// Every media/settings request names the selected video; without one the format's default is meant.
+const fmtQuery = () => (currentVideo ? `video=${encodeURIComponent(currentVideo)}` : `format=${encodeURIComponent(FORMAT.id)}`);
+const selectedVideo = () => videoList.find((v) => v.id === currentVideo) || null;
 
 // Social safe area: margins (px of the reference frame) the whole picture is shrunk to fit inside.
 // Mirrors lyrics_sync.parse_safe_area / safe_area_style so the preview matches the render.
@@ -273,12 +280,13 @@ function setTimeOffset(value, { persist = true } = {}) {
     // Saved on the server (.lyrics_sync/song_settings.json), debounced while the slider drags.
     const song = currentSong;
     const fmtId = FORMAT.id;
+    const vid = currentVideo;
     clearTimeout(offsetSaveTimer);
     offsetSaveTimer = setTimeout(() => {
       fetch(`/api/song-settings/${encodeURIComponent(song)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ time_offset: v, format: fmtId }),
+        body: JSON.stringify({ time_offset: v, format: fmtId, video: vid || undefined }),
       }).catch(() => { /* offline: the value still applies for this session */ });
     }, 300);
   }
@@ -293,7 +301,7 @@ async function restoreSongOffset(song) {
     if (res.ok) saved = Number((await res.json()).time_offset) || 0;
   } catch (_) { /* ignore */ }
   // One-time move of offsets that older versions kept in this browser.
-  if (!saved && FORMAT.id === "mobile") {
+  if (!saved && FORMAT.id === "mobile" && !currentVideo) {
     try {
       const legacy = Number(localStorage.getItem(offsetKey(song))) || 0;
       if (legacy) {
@@ -306,12 +314,14 @@ async function restoreSongOffset(song) {
   }
   if (song === currentSong) setTimeOffset(saved, { persist: false });
   // First time this song is opened in a non-mobile format: measure the offset to the mobile video.
-  if (!saved && FORMAT.id !== "mobile" && song === currentSong && !detectedBefore(song)) {
+  if (!saved && !isReferenceVideo() && song === currentSong && !detectedBefore(song)) {
     detectOffset({ auto: true });
   }
 }
 
-const detectedKey = (song) => `ct.offsetDetected:${song}:${FORMAT.id}`;
+const detectedKey = (song) => `ct.offsetDetected:${song}:${currentVideo || FORMAT.id}`;
+// the video the lyric timings were measured on needs no offset detection
+const isReferenceVideo = () => !!selectedVideo()?.reference || !selectedVideo();
 function detectedBefore(song) {
   try { return localStorage.getItem(detectedKey(song)) === "1"; } catch (_) { return false; }
 }
@@ -322,7 +332,7 @@ async function detectOffset({ auto = false } = {}) {
   const fmtId = FORMAT.id;
   const status = document.getElementById("offsetDetectStatus");
   const btn = document.getElementById("btnDetectOffset");
-  if (!song || fmtId === "mobile") return;
+  if (!song || isReferenceVideo()) return;
   status.hidden = false;
   status.textContent = "Measuring the offset to the mobile video...";
   btn.disabled = true;
@@ -330,7 +340,7 @@ async function detectOffset({ auto = false } = {}) {
     const res = await fetch(`/api/song-settings/${encodeURIComponent(song)}/detect-offset`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ format: fmtId }),
+      body: JSON.stringify({ format: fmtId, video: currentVideo || undefined }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
@@ -365,6 +375,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupOverlayTracking();
   setupPanels();
   setupSafeArea();
+  setupLookTab();
 });
 
 // The caption overlay is positioned in pixels from the video's on-screen box, so it must be
@@ -521,8 +532,7 @@ async function initFormats() {
   } catch (_) { /* built-in definitions are used */ }
   let saved = "mobile";
   try { saved = localStorage.getItem("ct.format") || "mobile"; } catch (_) { /* ignore */ }
-  renderFormatSwitch();
-  setFormat(formats.some((f) => f.id === saved) ? saved : formats[0].id, { reload: false });
+  setFormat(formats.some((f) => f.id === saved) ? saved : formats[0].id);
 }
 
 function renderFormatSwitch() {
@@ -560,30 +570,23 @@ function swapCaptionStyle(prevId, next) {
   }
 }
 
-function setFormat(id, { reload = true } = {}) {
-  const prevId = FORMAT.id;
+// The format is a property of the selected video: this only switches the canvas (reference size,
+// overlays, limits). The look comes from the video (applyVideoLook), never from the browser.
+function setFormat(id) {
   FORMAT = formats.find((f) => f.id === id) || formats[0];
-  swapCaptionStyle(reload ? prevId : "", FORMAT);
   RW = FORMAT.ref_w;
   RH = FORMAT.ref_h;
-  try { localStorage.setItem("ct.format", FORMAT.id); } catch (_) { /* ignore */ }
-  document.querySelectorAll(".fmt-btn").forEach((b) => b.classList.toggle("active", b.dataset.format === FORMAT.id));
-  loadSafeState();
+  safeDefaults = { ...FORMAT.safe_area };
   safeTop.max = FORMAT.safe_limits.top;
   safeBottom.max = FORMAT.safe_limits.bottom;
   safeSides.max = FORMAT.safe_limits.sides;
   const mobile = FORMAT.id === "mobile";
   document.getElementById("overlayLabelText").textContent = mobile ? "Instagram Reels overlay" : "YouTube player overlay";
   document.getElementById("ytEndLabel").hidden = mobile;
-  document.getElementById("offsetDetectRow").hidden = mobile;
-  document.getElementById("offsetDetectStatus").hidden = true;
+  document.getElementById("videoBadge").textContent = `${FORMAT.label}`;
   document.dispatchEvent(new CustomEvent("ct:format", { detail: FORMAT.id }));
   syncSafeControls();
   renderReelsOverlay();
-  if (reload) {
-    hideStageFx();
-    loadSongs();
-  }
 }
 
 function setupSafeArea() {
@@ -694,48 +697,77 @@ async function presetRequest(url, method, body) {
   return true;
 }
 
+// The picker lists the library's songs; each song's videos fill the second picker. The saved choice
+// per song is remembered in this browser (ct.video.<song>).
+const videoLabel = (v) => `${v.tag} · ${v.format}${v.kind === "edit" ? " · edit" : ""}`;
+
+async function fetchLibrary() {
+  const res = await fetch("/api/library");
+  return (await res.json()).songs || [];
+}
+
 async function loadSongs() {
   try {
-    const res = await fetch(`/api/songs?${fmtQuery()}`);
-    const data = await res.json();
+    libSongs = await fetchLibrary();
     songSelect.innerHTML = '<option value="">-- Choose Song --</option>';
-    data.songs.forEach((s) => {
+    libSongs.forEach((s) => {
       const opt = document.createElement("option");
       opt.value = s.name;
-      // every tab shares this picker, so songs without a video for this format stay selectable
-      opt.textContent = s.name + (s.video_path ? "" : " (no video for this format)");
-      opt.dataset.hasVideo = s.video_path ? "1" : "";
+      opt.textContent = s.name + (s.videos.length ? "" : " (no videos yet)");
       songSelect.appendChild(opt);
     });
 
     // keep the current song when the library still has it, otherwise the saved one or the first
     let saved = "";
     try { saved = localStorage.getItem("ct.song") || ""; } catch (_) { /* ignore */ }
-    const pick = data.songs.find((s) => s.name === currentSong)
-      || data.songs.find((s) => s.name === saved)
-      || data.songs.find((s) => s.video_path)
-      || data.songs[0];
+    const pick = libSongs.find((s) => s.name === currentSong)
+      || libSongs.find((s) => s.name === saved)
+      || libSongs.find((s) => s.videos.some((v) => v.source))
+      || libSongs[0];
     if (pick) {
       songSelect.value = pick.name;
       selectSong(pick.name);
     } else {
       currentSong = null;
+      currentVideo = null;
+      videoList = [];
+      fillVideoSelect();
       mainVideo.removeAttribute("src");
       mainVideo.load();
       hideStageFx();
       document.dispatchEvent(new CustomEvent("ct:song", { detail: null }));
     }
-    knownSignature = data.songs.map((s) => `${s.name}:${s.video_path || ""}`).join("|");
-    document.dispatchEvent(new CustomEvent("ct:songs", { detail: data.songs }));
+    knownSignature = librarySignatureOf(libSongs);
+    document.dispatchEvent(new CustomEvent("ct:songs", { detail: libSongs }));
   } catch (err) {
     console.error("Failed to load songs:", err);
   }
 }
 
-// Songs tab: re-read the library, optionally selecting a (new) song
-window.reloadSongs = async (name) => {
+const librarySignatureOf = (songs) =>
+  songs.map((s) => `${s.name}:${s.videos.map((v) => `${v.id}${v.source ? "+" : "-"}${v.rendered ? "r" : ""}`).join(",")}`).join("|");
+
+function fillVideoSelect() {
+  videoSelect.innerHTML = "";
+  if (!videoList.length) videoSelect.append(new Option("(no videos)", ""));
+  videoList.forEach((v) => videoSelect.append(new Option(videoLabel(v) + (v.source ? "" : " (no source)"), v.id)));
+  videoSelect.value = currentVideo || "";
+  videoBadge.hidden = !videoList.length;
+}
+
+// Songs tab: re-read the library, optionally selecting a (new) song / video
+window.reloadSongs = async (name, video) => {
   if (name) currentSong = name;
+  if (video) {
+    try { localStorage.setItem(`ct.video.${name || currentSong}`, video); } catch (_) { /* ignore */ }
+    currentVideo = null; // forces selectSong to take the requested one
+  }
   await loadSongs();
+};
+window.pickVideo = (id) => {
+  if (!videoList.some((v) => v.id === id) || id === currentVideo) return;
+  videoSelect.value = id;
+  selectVideo(id);
 };
 
 // Studio media is only fetched while the Studio tab is showing; switching song elsewhere is cheap.
@@ -751,14 +783,39 @@ async function selectSong(songName) {
     }
     dirtySong = null;
   }
+  const changedSong = songName !== currentSong;
   currentSong = songName;
   try { localStorage.setItem("ct.song", songName); } catch (_) { /* ignore */ }
-  document.dispatchEvent(new CustomEvent("ct:song", { detail: songName }));
-  if (window.ctActiveTab && window.ctActiveTab !== "studio") {
-    studioStale = songName;
+  const entry = libSongs.find((s) => s.name === songName);
+  videoList = entry ? entry.videos : [];
+  let want = changedSong ? "" : currentVideo || "";
+  if (!want) { try { want = localStorage.getItem(`ct.video.${songName}`) || ""; } catch (_) { /* ignore */ } }
+  const pick = videoList.find((v) => v.id === want)
+    || videoList.find((v) => v.kind === "lyric" && v.format === "mobile")
+    || videoList.find((v) => v.kind === "lyric") || videoList[0] || null;
+  currentVideo = null;
+  await selectVideo(pick ? pick.id : null, { announce: true });
+}
+
+// A video decides the format, the look and what the Studio loads; every tab follows it (ct:video).
+async function selectVideo(id, { announce = false } = {}) {
+  await flushLookSave();
+  currentVideo = id || null;
+  fillVideoSelect();
+  const v = selectedVideo();
+  if (currentSong && id) { try { localStorage.setItem(`ct.video.${currentSong}`, id); } catch (_) { /* ignore */ } }
+  if (v) setFormat(v.format);
+  document.getElementById("offsetDetectRow").hidden = !v || v.reference || v.kind === "edit";
+  document.getElementById("offsetDetectStatus").hidden = true;
+  placeStage(window.ctActiveTab === "look" ? "look" : "studio");
+  await loadVideoLook();
+  document.dispatchEvent(new CustomEvent("ct:song", { detail: currentSong }));
+  document.dispatchEvent(new CustomEvent("ct:video", { detail: { song: currentSong, video: currentVideo, announce } }));
+  if (window.ctActiveTab && window.ctActiveTab !== "studio" && window.ctActiveTab !== "look") {
+    studioStale = currentSong;
     return;
   }
-  loadStudioSong(songName);
+  loadStudioSong(currentSong);
 }
 
 // Files can change while another tab is showing (a version assigned or uploaded in Songs, a join in
@@ -769,8 +826,7 @@ document.addEventListener("ct:library", () => { libraryDirty = true; });
 
 async function librarySignature() {
   try {
-    const data = await (await fetch(`/api/songs?${fmtQuery()}`)).json();
-    return data.songs.map((s) => `${s.name}:${s.video_path || ""}`).join("|");
+    return librarySignatureOf(await fetchLibrary());
   } catch (_) {
     return null;
   }
@@ -778,14 +834,15 @@ async function librarySignature() {
 let knownSignature = null;
 
 document.addEventListener("ct:tab", async (e) => {
-  if (e.detail !== "studio") return;
+  if (e.detail !== "studio" && e.detail !== "look") return;
+  placeStage(e.detail);
   const sig = await librarySignature();
   const changed = libraryDirty || (sig !== null && knownSignature !== null && sig !== knownSignature);
   libraryDirty = false;
   if (sig !== null) knownSignature = sig;
   if (changed) {
     studioStale = null;
-    await loadSongs(); // refreshes the picker's "no video" labels and reloads the current song
+    await loadSongs(); // refreshes the pickers and reloads the current video
     return;
   }
   if (studioStale && studioStale === currentSong) {
@@ -793,6 +850,7 @@ document.addEventListener("ct:tab", async (e) => {
     studioStale = null;
     loadStudioSong(name);
   }
+  if (e.detail === "look") lookTabShown();
 });
 
 async function loadStudioSong(songName) {
@@ -801,16 +859,19 @@ async function loadStudioSong(songName) {
   songStatusBadge.textContent = "Loading...";
   songStatusBadge.className = "status-badge";
 
-  const opt = [...songSelect.options].find((o) => o.value === songName);
-  if (opt && !opt.dataset.hasVideo) {
+  const v = selectedVideo();
+  if (!v || !v.source || v.kind === "edit") {
     mainVideo.removeAttribute("src");
     mainVideo.load();
     hideStageFx();
     timings = [];
     lineCount.textContent = "0 lines";
-    songStatusBadge.textContent = "No video for this format";
+    const edit = v && v.kind === "edit";
+    songStatusBadge.textContent = edit ? "Edit video" : !v ? "No video" : "No source video";
     songStatusBadge.className = "status-badge warning";
-    linesList.innerHTML = '<div class="placeholder-msg">This song has no video for this format yet. Add or join one in the Songs / Stitch tabs.</div>';
+    linesList.innerHTML = edit
+      ? '<div class="placeholder-msg">This is an edit video (a trimmed recording). Cut and export it in the Edit tab; its look is in the Look tab.</div>'
+      : '<div class="placeholder-msg">This video has no source file yet. Add one in the Songs tab (New video, or set a footage file as its source).</div>';
     return;
   }
   mainVideo.src = `/api/video/source/${encodeURIComponent(songName)}?${fmtQuery()}`;
@@ -837,6 +898,220 @@ async function loadStudioSong(songName) {
     songStatusBadge.textContent = "Ready to align";
   }
 }
+
+// ---------------------------------------------------------------------------
+// Look: caption style + effects + safe area are saved on the selected video (song.json), never only
+// in this page. The Look tab edits them; Studio, Edit and Snippets read the saved look.
+// ---------------------------------------------------------------------------
+const STYLE_DEFAULTS = (() => { const { time_offset: _o, ...rest } = styleState; return rest; })();
+const lookCaptionsEl = document.getElementById("lookCaptions");
+const lookSaveStatus = document.getElementById("lookSaveStatus");
+let lookSig = "";
+let lookLoading = false;
+let lookPreset = null;
+let lookSaving = Promise.resolve();
+
+function currentLook() {
+  const { time_offset: _ignored, ...style } = styleState;
+  return { style, aesthetics: aestheticState, safe_area: safePayload(), captions: lookCaptionsEl.checked, preset: lookPreset };
+}
+const lookSignature = () => JSON.stringify(currentLook());
+
+function describeLook() {
+  const bits = [lookPreset ? `preset "${lookPreset}"` : "custom"];
+  bits.push(aestheticState.enabled ? "Lo-Fi effects on" : "effects off");
+  bits.push(safeState.enabled ? "safe area on" : "full frame");
+  return bits.join(" · ");
+}
+
+function applyVideoLook(look) {
+  lookLoading = true;
+  try {
+    const caption = (FORMAT && FORMAT.caption_defaults) || {};
+    applyStyle({ ...STYLE_DEFAULTS, ...caption, ...(look.style || {}) });
+    applyAesthetics(look.aesthetics || {});
+    const sa = look.safe_area;
+    safeDefaults = { ...FORMAT.safe_area };
+    safeState = { enabled: !!sa, ...safeDefaults, ...(sa && typeof sa === "object" ? sa : {}) };
+    lookCaptionsEl.checked = look.captions !== false;
+    lookPreset = look.preset || null;
+    if (lookPreset && presets[lookPreset]) presetSelect.value = lookPreset;
+    syncSafeControls();
+    renderReelsOverlay();
+    updatePresetButtons();
+    document.getElementById("studioLookText").textContent = describeLook();
+    document.getElementById("lookVideoTitle").textContent = selectedVideo() ? `Look · ${currentSong} · ${videoLabel(selectedVideo())}` : "Look";
+  } finally {
+    lookLoading = false;
+  }
+  lookSig = lookSignature();
+}
+
+async function loadVideoLook() {
+  const v = selectedVideo();
+  const entry = libSongs.find((s) => s.name === currentSong);
+  if (!v || !entry) {
+    applyVideoLook({});
+    return;
+  }
+  let look = {};
+  let saved = false;
+  try {
+    const res = await fetch(`/api/library/songs/${encodeURIComponent(entry.id)}/videos/${encodeURIComponent(v.id)}/look`);
+    if (res.ok) {
+      const d = await res.json();
+      look = d.look || {};
+      saved = !!d.saved;
+    }
+  } catch (_) { /* defaults */ }
+  let migrated = false;
+  // First run after the upgrade: a main video without a look takes the caption style and the safe
+  // area this browser kept for its format, so nothing you tuned is lost.
+  if (!saved && v.kind === "lyric") {
+    const old = readStyleStore()[v.format];
+    if (old && typeof old === "object") { look = { ...look, style: old }; migrated = true; }
+    try {
+      const sa = JSON.parse(localStorage.getItem(safeKey(v.format)) || "null");
+      if (sa && typeof sa === "object") {
+        look = { ...look, safe_area: sa.enabled === false ? false : { top: sa.top, bottom: sa.bottom, sides: sa.sides } };
+        migrated = true;
+      }
+    } catch (_) { /* ignore */ }
+  }
+  applyVideoLook(look);
+  if (migrated) lookSig = ""; // differs from the current state: the next poll saves it
+}
+
+async function saveLook() {
+  const entry = libSongs.find((s) => s.name === currentSong);
+  if (!entry || !currentVideo || lookLoading) return;
+  const sig = lookSignature();
+  const body = currentLook();
+  const url = `/api/library/songs/${encodeURIComponent(entry.id)}/videos/${encodeURIComponent(currentVideo)}/look`;
+  lookSaveStatus.textContent = "Saving...";
+  lookSaving = lookSaving.then(async () => {
+    try {
+      const res = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+      if (url.includes(encodeURIComponent(currentVideo || ""))) lookSig = sig;
+      const v = videoList.find((x) => url.endsWith(`/videos/${encodeURIComponent(x.id)}/look`));
+      if (v) v.has_look = true;
+      lookSaveStatus.textContent = "Saved";
+      document.getElementById("studioLookText").textContent = describeLook();
+    } catch (e) {
+      lookSaveStatus.textContent = `Not saved: ${e.message}`;
+    }
+  });
+  return lookSaving;
+}
+const flushLookSave = async () => { if (currentVideo && !lookLoading && lookSignature() !== lookSig) await saveLook(); else await lookSaving; };
+setInterval(() => { if (currentVideo && !lookLoading && lookSignature() !== lookSig) saveLook(); }, 700);
+
+// The stage (video, caption overlay, effects frame) is one element that lives in the Studio or in the
+// Look tab, whichever is showing, so there is a single copy of the overlay maths.
+function placeStage(tab) {
+  const block = document.getElementById("stageBlock");
+  const slot = document.getElementById(tab === "look" ? "lookStageSlot" : "studioStageSlot");
+  if (block && slot && block.parentElement !== slot) slot.append(block);
+  const v = selectedVideo();
+  const isEdit = !!(v && v.kind === "edit");
+  if (block) block.hidden = isEdit; // an edit video has no lyric-video source to show here
+  document.getElementById("lookEditStage").hidden = !(tab === "look" && isEdit);
+  document.body.classList.toggle("is-edit-video", isEdit);
+  updateOverlay();
+}
+
+async function lookTabShown() {
+  if (!lookLoading && lookSignature() === lookSig) await loadVideoLook(); // pick up toggles made in other tabs
+  fillLookCopy();
+  if (selectedVideo()?.kind === "edit") lookEditSetup();
+}
+
+function fillLookCopy() {
+  const sel = document.getElementById("lookCopyFrom");
+  sel.innerHTML = '<option value="">Copy the look from...</option>';
+  libSongs.forEach((s) => s.videos.forEach((v) => {
+    if (s.name === currentSong && v.id === currentVideo) return;
+    sel.append(new Option(`${s.name} · ${videoLabel(v)}`, `${s.id}|${v.id}`));
+  }));
+}
+
+// ---- an edit video has no lyric-video source to lay the overlay on: show the exact finished frame ----
+let lookEditInfo = null;
+let lookEditTimer = null;
+let lookEditSeq = 0;
+
+async function lookEditSetup() {
+  const v = selectedVideo();
+  const msg = document.getElementById("lookEditMsg");
+  if (!v) return;
+  try {
+    const d = await (await fetch(`/api/edit-sources?song=${encodeURIComponent(currentSong)}`)).json();
+    lookEditInfo = d.sources.find((x) => x.video === v.id) || null;
+  } catch (_) { lookEditInfo = null; }
+  if (!lookEditInfo) { msg.textContent = "The source of this edit video is missing."; msg.hidden = false; return; }
+  const st = lookEditInfo.settings || {};
+  const slider = document.getElementById("lookEditSlider");
+  slider.min = st.start ?? 0;
+  slider.max = st.end ?? lookEditInfo.duration;
+  if (!(Number(slider.value) >= Number(slider.min) && Number(slider.value) <= Number(slider.max))) slider.value = slider.min;
+  lookEditShotSoon();
+}
+
+function lookEditShotSoon() { clearTimeout(lookEditTimer); lookEditTimer = setTimeout(lookEditShot, 450); }
+
+async function lookEditShot() {
+  if (!lookEditInfo || window.ctActiveTab !== "look") return;
+  const mine = ++lookEditSeq;
+  const img = document.getElementById("lookEditFrame");
+  const msg = document.getElementById("lookEditMsg");
+  const slider = document.getElementById("lookEditSlider");
+  document.getElementById("lookEditTime").textContent = formatTime(Number(slider.value));
+  msg.textContent = "Rendering the preview...";
+  msg.hidden = false;
+  const { time_offset: _ignored, ...style } = styleState;
+  try {
+    const res = await fetch("/api/edit-frame", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        song: currentSong, path: lookEditInfo.path, t: Number(slider.value),
+        fx: !!aestheticState.enabled, captions: lookCaptionsEl.checked, safe_area: !!safeState.enabled,
+        look: { style, aesthetics: aestheticState },
+      }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (mine !== lookEditSeq) return;
+    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(blob);
+    img.hidden = false;
+    msg.hidden = true;
+  } catch (e) {
+    if (mine !== lookEditSeq) return;
+    msg.textContent = `Preview failed: ${e.message}`;
+    msg.hidden = false;
+  }
+}
+
+function setupLookTab() {
+  document.getElementById("btnOpenLook").addEventListener("click", () => document.querySelector('.tab-btn[data-tab="look"]').click());
+  videoSelect.addEventListener("change", () => selectVideo(videoSelect.value || null));
+  lookCaptionsEl.addEventListener("change", () => { if (selectedVideo()?.kind === "edit") lookEditShotSoon(); });
+  document.getElementById("lookEditSlider").addEventListener("input", lookEditShotSoon);
+  document.getElementById("btnLookCopy").addEventListener("click", async () => {
+    const [sid, vid] = (document.getElementById("lookCopyFrom").value || "").split("|");
+    if (!sid) return;
+    const res = await fetch(`/api/library/songs/${encodeURIComponent(sid)}/videos/${encodeURIComponent(vid)}/look`);
+    if (!res.ok) return alert("Could not read that look.");
+    applyVideoLook((await res.json()).look);
+    lookSig = ""; // differs from the saved look: saved by the next poll
+    lookSaveStatus.textContent = "Copied: saving...";
+    if (selectedVideo()?.kind === "edit") lookEditShotSoon();
+  });
+  // any look change refreshes an edit video's preview (the poll below saves it)
+  setInterval(() => { if (window.ctActiveTab === "look" && selectedVideo()?.kind === "edit" && !lookLoading && lookSignature() !== lookEditSig) { lookEditSig = lookSignature(); lookEditShotSoon(); } }, 500);
+}
+let lookEditSig = "";
 
 // ---------------------------------------------------------------------------
 // FX knobs: controls are generated from /api/aesthetics
@@ -958,7 +1233,7 @@ function applyAesthetics(fx) {
 }
 
 function scheduleFxFrame() {
-  if (!currentSong) return;
+  if (!currentSong || selectedVideo()?.kind === "edit") return;
   // With the safe area on the stage must always show the shrunk picture (the caption overlay is
   // placed on it), even when FX auto-refresh is off.
   if (!fxAutoRefresh.checked && !safeState.enabled) return;
@@ -990,6 +1265,7 @@ async function showStageFx(url, body, label) {
       body: JSON.stringify({
         song_name: currentSong,
         format: FORMAT.id,
+        video: currentVideo || undefined,
         aesthetics: aestheticState,
         safe_area: safePayload(),
         apply_fx: aestheticState.enabled,
@@ -1794,7 +2070,7 @@ function setupEventListeners() {
     }
     dirtySong = null; // discard unsaved edits; they would be overwritten anyway
     clearTimeout(saveTimer);
-    startJob("/api/align", { song_name: currentSong, format: FORMAT.id }, "Whisper Alignment", () => {
+    startJob("/api/align", { song_name: currentSong, format: FORMAT.id, video: currentVideo || undefined }, "Whisper Alignment", () => {
       selectSong(currentSong);
     });
   });
@@ -1818,6 +2094,7 @@ function setupEventListeners() {
       {
         song_name: currentSong,
         format: FORMAT.id,
+        video: currentVideo || undefined,
         style: styleState,
         aesthetics: aestheticState,
         apply_lofi: aestheticState.enabled,
@@ -1848,6 +2125,7 @@ function setupEventListeners() {
       {
         song_name: currentSong,
         format: FORMAT.id,
+        video: currentVideo || undefined,
         style: styleState,
         aesthetics: aestheticState,
         lofi_mode: true,
@@ -1869,6 +2147,7 @@ function setupEventListeners() {
       {
         song_name: currentSong,
         format: FORMAT.id,
+        video: currentVideo || undefined,
         style: styleState,
         lofi_mode: false,
         safe_area: safePayload(),
@@ -1966,6 +2245,7 @@ async function startJob(url, payload, title, onComplete) {
         jobMessage.textContent = job.message;
 
         if (job.status === "completed") {
+          document.dispatchEvent(new CustomEvent("ct:exports")); // a new render: Snippets can cut from it
           stopPolling();
           jobMessage.textContent = "Done!";
           if (job.output_url) {
