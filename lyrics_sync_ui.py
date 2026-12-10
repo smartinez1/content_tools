@@ -229,10 +229,55 @@ def _format_id(value) -> str:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def _find_source(song_name: str | None, fmt: str = DEFAULT_FORMAT, suffixes=None):
-    """The song's Compose video for a format (the one ``song.json`` points at), or None."""
+def _find_source(song_name: str | None, fmt: str = DEFAULT_FORMAT, video: str | None = None):
+    """The source file of a video (by id), or of the format's default lyric video; None when missing."""
     song = lib().get(song_name)
-    return song.compose(fmt) if song else None
+    if song is None:
+        return None
+    v = song.video(video) if video else song.default_video(fmt)
+    return song.video_source(v)
+
+
+def _vctx(song_name: str | None, video: str | None = None, fmt_value=None):
+    """``(song, video dict | None, format id)`` for a request. An explicit ``video`` id wins (and says
+    the format); without one the format's default lyric video is meant."""
+    song = song_or_404(song_name)
+    if video:
+        v = song.video(video)
+        if v is None:
+            raise HTTPException(status_code=404, detail=f"Video {video!r} is not in this song.")
+        return song, v, v["format"]
+    fmt = _format_id(fmt_value)
+    return song, song.default_video(fmt), fmt
+
+
+def default_look(fmt: str) -> dict:
+    """The look a video starts with: the format's caption defaults, default effects, its safe-area habit."""
+    f = FORMATS[fmt]
+    return {
+        "style": dict(f.get("caption_defaults") or {}) or None,
+        "aesthetics": None,
+        "captions": True,
+        "safe_area": bool(f["safe_default_on"]),
+        "preset": None,
+    }
+
+
+def look_of(v: dict | None, fmt: str) -> dict:
+    """A video's saved look with every missing piece filled from the format's defaults."""
+    base = default_look(fmt)
+    saved = (v or {}).get("look") or {}
+    return {**base, **{k: val for k, val in saved.items() if val is not None or k in ("preset",)}}
+
+
+def _look_payload(payload: dict, v: dict | None, fmt: str):
+    """``(style dict, aesthetics dict, safe_area payload)`` for a render-like request: whatever the
+    request carries, otherwise the video's saved look."""
+    look = look_of(v, fmt)
+    style = payload["style"] if isinstance(payload.get("style"), dict) else (look["style"] or {})
+    fx = payload["aesthetics"] if isinstance(payload.get("aesthetics"), dict) else (look["aesthetics"] or {})
+    safe = payload["safe_area"] if "safe_area" in payload else look["safe_area"]
+    return style, fx, safe
 
 
 def _source_where(fmt: str = DEFAULT_FORMAT) -> str:
@@ -331,8 +376,9 @@ def put_timings(song_name: str, payload: dict = Body(...)):
 
 
 @app.get("/api/video/source/{song_name}")
-def stream_source_video(song_name: str, request: Request, format: str | None = None):
-    video = _find_source(song_name, _format_id(format))
+def stream_source_video(song_name: str, request: Request, format: str | None = None, video: str | None = None):
+    song, v, _ = _vctx(song_name, video, format)
+    video = song.video_source(v)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
     return range_streaming_response(request, video)
@@ -347,8 +393,9 @@ def stream_preview_video(preview_id: str, request: Request):
 
 
 @app.get("/api/video/rendered/{song_name}")
-def stream_rendered_video(song_name: str, request: Request, format: str | None = None):
-    clip = song_or_404(song_name).lyric_video(_format_id(format))
+def stream_rendered_video(song_name: str, request: Request, format: str | None = None, video: str | None = None):
+    song, v, _ = _vctx(song_name, video, format)
+    clip = song.video_export(v)
     if clip is None:
         raise HTTPException(status_code=404, detail="Rendered video not found")
     return range_streaming_response(request, clip)
@@ -366,17 +413,17 @@ _FX_FRAME_SLOTS = threading.BoundedSemaphore(2)
 @app.post("/api/fx-frame")
 def fx_frame(payload: dict = Body(...)):
     """Render one source frame with the Lo-Fi stack applied (JPEG) for fast knob tuning."""
-    song_name = payload.get("song_name")
-    fmt = _format_id(payload.get("format"))
-    video = _find_source(song_name, fmt)
+    song, vid, fmt = _vctx(payload.get("song_name"), payload.get("video"), payload.get("format"))
+    video = song.video_source(vid)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
     try:
         time_sec = float(payload.get("time_sec", 0.0))
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="time_sec must be a number")
-    cfg = AestheticConfig.from_dict(payload.get("aesthetics") or {})
-    safe_area = _payload_safe_area({"safe_area": payload.get("safe_area", False)}, fmt)
+    _, fx_dict, safe_raw = _look_payload(payload, vid, fmt)
+    cfg = AestheticConfig.from_dict(fx_dict or {})
+    safe_area = _payload_safe_area({"safe_area": safe_raw if "safe_area" in payload or payload.get("video") else False}, fmt)
     ref = FORMATS[fmt]["ref"]
     apply_fx = bool(payload.get("apply_fx", True))
     try:
@@ -402,8 +449,8 @@ def fx_frame(payload: dict = Body(...)):
 def fx_clip(payload: dict = Body(...)):
     """A short, low-resolution animation (WebP, or GIF as a fallback) of the Lo-Fi stack so audio-reactive effects are visible."""
     song_name = payload.get("song_name")
-    fmt = _format_id(payload.get("format"))
-    video = _find_source(song_name, fmt)
+    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    video = song.video_source(vid)
     if not video:
         raise HTTPException(
             status_code=404,
@@ -414,8 +461,9 @@ def fx_clip(payload: dict = Body(...)):
         duration = float(payload.get("duration", 1.0))
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="time_sec and duration must be numbers")
-    cfg = AestheticConfig.from_dict(payload.get("aesthetics") or {})
-    safe_area = _payload_safe_area({"safe_area": payload.get("safe_area", False)}, fmt)
+    _, fx_dict, safe_raw = _look_payload(payload, vid, fmt)
+    cfg = AestheticConfig.from_dict(fx_dict or {})
+    safe_area = _payload_safe_area({"safe_area": safe_raw if "safe_area" in payload or payload.get("video") else False}, fmt)
     ref = FORMATS[fmt]["ref"]
     apply_fx = bool(payload.get("apply_fx", True))
     try:
@@ -648,13 +696,14 @@ MAX_TIME_OFFSET = 5.0  # the studio's offset slider range
 
 
 @app.get("/api/song-settings/{song_name}")
-def get_song_settings(song_name: str, format: str | None = None):
-    return {"time_offset": song_or_404(song_name).time_offset(_format_id(format))}
+def get_song_settings(song_name: str, format: str | None = None, video: str | None = None):
+    song, v, fmt = _vctx(song_name, video, format)
+    return {"time_offset": song.time_offset(fmt, v["id"] if v else None)}
 
 
 @app.put("/api/song-settings/{song_name}")
 def put_song_settings(song_name: str, data: dict = Body(...)):
-    fmt = _format_id(data.get("format"))
+    song, v, fmt = _vctx(song_name, data.get("video"), data.get("format"))
     try:
         offset = float(data.get("time_offset", 0.0))
     except (TypeError, ValueError):
@@ -662,8 +711,7 @@ def put_song_settings(song_name: str, data: dict = Body(...)):
     if not math.isfinite(offset):
         raise HTTPException(status_code=400, detail="time_offset must be a number")
     offset = round(max(-MAX_TIME_OFFSET, min(MAX_TIME_OFFSET, offset)), 2)
-    song = song_or_404(song_name)
-    song.set_time_offset(fmt, offset)
+    song.set_time_offset(fmt, offset, v["id"] if v else None)
     song.save()
     return {"time_offset": offset}
 
@@ -672,11 +720,12 @@ def put_song_settings(song_name: str, data: dict = Body(...)):
 def detect_offset(song_name: str, data: dict = Body(default={})):
     """Measure how much later/earlier a format's video plays the song than the mobile video the
     lyrics were aligned on. Nothing is saved; the studio applies the result to the offset slider."""
-    fmt = _format_id(data.get("format"))
-    if fmt == DEFAULT_FORMAT:
-        raise HTTPException(status_code=400, detail="Mobile is the reference; pick another format.")
-    reference = _find_source(song_name, DEFAULT_FORMAT)
-    other = _find_source(song_name, fmt)
+    song, v, fmt = _vctx(song_name, data.get("video"), data.get("format"))
+    ref_video = song.video(song.data.get("timings_ref")) or song.default_video(DEFAULT_FORMAT)
+    if v is None or v is ref_video or (fmt == DEFAULT_FORMAT and not data.get("video")):
+        raise HTTPException(status_code=400, detail="This is the video the lyrics were timed on; pick another one.")
+    reference = song.video_source(ref_video)
+    other = song.video_source(v)
     if not reference:
         raise HTTPException(status_code=404, detail=f"No mobile video for '{song_name}' to compare against.")
     if not other:
@@ -738,9 +787,8 @@ def start_align(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="song_name required")
 
     # Check everything up front so the user gets a precise message instead of a failed job.
-    fmt = _format_id(payload.get("format"))
-    song = song_or_404(song_name)
-    video = song.compose(fmt)
+    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    video = song.video_source(vid)
     lyrics_path = song.lyrics
     wav = song.master
     problems = []
@@ -777,9 +825,10 @@ def start_align(payload: dict = Body(...)):
             aligned = align_lyrics(audio, lines, model_size="small", language="es")
             timings_path = song.timings_path
             timings_path.write_text(json.dumps(aligned, ensure_ascii=False, indent=2), encoding="utf-8")
-            if song.data.get("timings") != song.rel(timings_path):
-                song.data["timings"] = song.rel(timings_path)
-                song.save()
+            if vid:
+                song.data["timings_ref"] = vid["id"]  # the video these timings were measured on
+            song.data["timings"] = song.rel(timings_path)
+            song.save()
             job.status = "completed"
             job.progress = 100.0
             job.message = "Alignment complete."
@@ -830,18 +879,16 @@ def get_safe_area():
 @app.post("/api/preview")
 def start_preview(payload: dict = Body(...)):
     song_name = payload.get("song_name")
-    style_dict = payload.get("style", {})
-    aesthetics_dict = payload.get("aesthetics", {})
+    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    style_dict, aesthetics_dict, safe_raw = _look_payload(payload, vid, fmt)
     apply_lofi = payload.get("apply_lofi", True)
-    fmt = _format_id(payload.get("format"))
     ref = FORMATS[fmt]["ref"]
     profile = FORMATS[fmt]["encode_profile"]
-    safe_area = _payload_safe_area(payload, fmt)
+    safe_area = _payload_safe_area({"safe_area": safe_raw}, fmt)
     start_sec = float(payload.get("start_sec", 24.0))
     duration_sec = float(payload.get("duration_sec", 10.0))
 
-    song = song_or_404(song_name)
-    video = song.compose(fmt)
+    video = song.video_source(vid)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
 
@@ -943,17 +990,17 @@ def start_preview(payload: dict = Body(...)):
 @app.post("/api/render")
 def start_render(payload: dict = Body(...)):
     song_name = payload.get("song_name")
-    style_dict = payload.get("style", {})
-    aesthetics_dict = payload.get("aesthetics", {})
-    lofi_mode = payload.get("lofi_mode", True)
-    fmt = _format_id(payload.get("format"))
+    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    style_dict, aesthetics_dict, safe_raw = _look_payload(payload, vid, fmt)
+    saved_fx = look_of(vid, fmt)["aesthetics"] or {}
+    lofi_mode = bool(payload["lofi_mode"]) if "lofi_mode" in payload else bool(saved_fx.get("enabled", True))
     ref = FORMATS[fmt]["ref"]
     profile = FORMATS[fmt]["encode_profile"]
-    song = song_or_404(song_name)
-    vdir = song.exports_dir(fmt)
-    safe_area = _payload_safe_area(payload, fmt)
+    final_out = song.lyric_output(vid) if vid else song.exports_dir(fmt) / f"{song.name} - lyrics.mp4"
+    vdir = final_out.parent
+    safe_area = _payload_safe_area({"safe_area": safe_raw}, fmt)
 
-    video = song.compose(fmt)
+    video = song.video_source(vid)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
 
@@ -970,9 +1017,8 @@ def start_render(payload: dict = Body(...)):
         job.message = "Preparing video export..."
         # Everything is written to scratch files first and only moved over the real output once
         # the whole job succeeded, so a cancelled/failed render can't clobber an earlier export.
-        final_out = vdir / f"{song_name} - lyrics.mp4"
-        scratch_clean = vdir / f"{song_name} - lyrics.clean.part.mp4"
-        scratch_out = vdir / f"{song_name} - lyrics.part.mp4"
+        scratch_clean = final_out.with_name(f"{final_out.stem}.clean.part.mp4")
+        scratch_out = final_out.with_name(f"{final_out.stem}.part.mp4")
         try:
             vdir.mkdir(parents=True, exist_ok=True)  # exports/<format>/ on the first render
             style = CaptionStyle.from_dict(style_dict)
@@ -983,7 +1029,7 @@ def start_render(payload: dict = Body(...)):
                 style=safe_area_style(style, safe_area, ref),
             )
 
-            final_ass = vdir / f"{song_name} - lyrics.ass"
+            final_ass = final_out.with_suffix(".ass")
             final_ass.write_text(ass_text, encoding="utf-8")
 
             ffmpeg = find_ffmpeg()
@@ -1032,7 +1078,8 @@ def start_render(payload: dict = Body(...)):
             job.status = "completed"
             job.progress = 100.0
             job.message = "Export completed!"
-            job.output_url = f"/api/video/rendered/{quote(song.id)}?format={fmt}"
+            job.output_url = (f"/api/video/rendered/{quote(song.id)}?video={quote(vid['id'])}" if vid
+                              else f"/api/video/rendered/{quote(song.id)}?format={fmt}")
         except Exception as e:
             job.status = "cancelled" if job.cancel_requested else "failed"
             job.error = str(e)
@@ -1070,10 +1117,14 @@ def _snippets_dir(song: library.Song, fmt: str = DEFAULT_FORMAT) -> Path:
     return song.snippets_dir(fmt)
 
 
-def _snippet_source(song_name: str, fmt: str = DEFAULT_FORMAT) -> Path | None:
-    """The rendered lyric video of a song for a format (picked from /api/snippet-sources)."""
+def _snippet_source(song_name: str, fmt: str = DEFAULT_FORMAT, video: str | None = None) -> Path | None:
+    """The rendered video snippets are cut from: the selected video's export (a lyric render or an
+    edit export), else the format's default lyric video."""
     song = lib().get(song_name)
-    return song.lyric_video(fmt) if song else None
+    if song is None:
+        return None
+    v = song.video(video) if video else song.default_video(fmt)
+    return song.video_export(v) if v else (song.lyric_video(fmt) if not video else None)
 
 
 def _fmt_stamp(t: float) -> str:
@@ -1083,8 +1134,10 @@ def _fmt_stamp(t: float) -> str:
 def _snippet_request(payload: dict) -> tuple[Path, SnippetConfig, float]:
     """Validate a snippet request up front, so problems come back as a precise 4xx message."""
     song = payload.get("song_name") or ""
-    fmt = _format_id(payload.get("format"))
-    video = _snippet_source(song, fmt)
+    owner = lib().get(song)
+    v = owner.video(payload.get("video")) if owner and payload.get("video") else None
+    fmt = v["format"] if v else _format_id(payload.get("format"))
+    video = _snippet_source(song, fmt, payload.get("video"))
     if not video:
         raise HTTPException(
             status_code=404,
@@ -1117,14 +1170,22 @@ def _logo() -> Path | None:
 
 
 @app.get("/api/snippet-sources")
-def snippet_sources(format: str | None = None):
+def snippet_sources(format: str | None = None, all: bool = False):
+    """Rendered videos snippets can be cut from: one row per video that has an export. ``all`` lists
+    every format (the header's video picker decides); otherwise only the given format's."""
     fmt = _format_id(format)
     songs = []
     for song in lib().songs():
-        video = song.lyric_video(fmt)
-        if video:
-            songs.append({"name": song.name, "duration": get_duration(video),
-                          "release_text": song.data.get("release_text")})
+        for f in (FORMATS if all else [fmt]):
+            vids = [v for v in song.videos() if v.get("format") == f]
+            rows = [(v, song.video_export(v)) for v in vids]
+            if not any(r[1] for r in rows) and not song.default_video(f) and song.lyric_video(f):
+                rows = [(None, song.lyric_video(f))]  # a render whose video entry is gone
+            for v, video in rows:
+                if video:
+                    songs.append({"name": song.name, "video": v["id"] if v else None, "tag": v["tag"] if v else "main",
+                                  "format": f, "duration": get_duration(video),
+                                  "release_text": song.data.get("release_text")})
     return {
         "songs": songs,
         "transitions": [{"id": t, "label": TRANSITION_LABELS[t]} for t in TRANSITIONS],
@@ -1134,8 +1195,8 @@ def snippet_sources(format: str | None = None):
 
 
 @app.get("/api/video/snippet-source/{song_name}")
-def stream_snippet_source(song_name: str, request: Request, format: str | None = None):
-    video = _snippet_source(song_name, _format_id(format))
+def stream_snippet_source(song_name: str, request: Request, format: str | None = None, video: str | None = None):
+    video = _snippet_source(song_name, _format_id(format), video)
     if not video:
         raise HTTPException(status_code=404, detail="Rendered video not found")
     return range_streaming_response(request, video)
@@ -1199,8 +1260,9 @@ def _snippet_job(kind: str, song: str, video: Path, cfg: SnippetConfig, out: Pat
 def start_snippet(payload: dict = Body(...)):
     video, cfg, _ = _snippet_request(payload)
     song = payload["song_name"]
-    fmt = _format_id(payload.get("format"))
-    out = _snippets_dir(song_or_404(song), fmt) / f"{song} - snippet {_fmt_stamp(cfg.start)}-{_fmt_stamp(cfg.end)}.mp4"
+    owner, v, fmt = _vctx(song, payload.get("video"), payload.get("format"))
+    label = song if not v or v.get("tag") == "main" else f"{song} - {v['tag']}"
+    out = _snippets_dir(owner, fmt) / f"{label} - snippet {_fmt_stamp(cfg.start)}-{_fmt_stamp(cfg.end)}.mp4"
     # 4K masters are cut at 1080p: the transitions are per-frame numpy work and a promo clip
     # does not need more.
     extra = {"max_width": 1920} if fmt != DEFAULT_FORMAT else {}
@@ -1225,23 +1287,25 @@ def start_snippet_preview(payload: dict = Body(...)):
 
 
 @app.get("/api/snippets")
-def list_snippets(format: str | None = None, song: str | None = None):
+def list_snippets(format: str | None = None, song: str | None = None, all: bool = False):
     fmt = _format_id(format)
     owners = [song_or_404(song)] if song else lib().songs()
     found = []
     for owner in owners:
-        folder = _snippets_dir(owner, fmt)
-        if folder.is_dir():
-            found += [(owner, p) for p in folder.glob("*.mp4") if ".part" not in p.name]
+        for f in (FORMATS if all else [fmt]):
+            folder = _snippets_dir(owner, f)
+            if folder.is_dir():
+                found += [(owner, p, f) for p in folder.glob("*.mp4") if ".part" not in p.name]
     found.sort(key=lambda t: t[1].stat().st_mtime, reverse=True)
     return {"snippets": [
         {
             "name": p.name,
             "song": owner.name,
-            "url": f"/api/video/snippet/{quote(p.name)}?format={fmt}&song={quote(owner.id)}",
+            "format": f,
+            "url": f"/api/video/snippet/{quote(p.name)}?format={f}&song={quote(owner.id)}",
             "size_mb": round(p.stat().st_size / 1e6, 1),
         }
-        for owner, p in found
+        for owner, p, f in found
     ]}
 
 
@@ -1427,7 +1491,7 @@ def start_stitch(payload: dict = Body(...)):
             os.replace(scratch, output)
             # the joined video becomes the song's version for that format
             fresh = library.Song(owner.folder)
-            fresh.data.setdefault("compose", {})[target] = fresh.rel(output)
+            fresh.set_compose(target, fresh.rel(output))
             fresh.save()
             result["output"] = str(output)
             job.status = "completed"
@@ -2137,9 +2201,9 @@ def set_song_compose(song_id: str, payload: dict = Body(...)):
             raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
         if not target or not target.is_file() or target.suffix.lower() not in library.VIDEO_EXTS:
             raise HTTPException(status_code=404, detail="Video not found in the song.")
-        song.data.setdefault("compose", {})[fmt] = song.rel(target)
+        song.set_compose(fmt, song.rel(target))
     else:
-        song.data.setdefault("compose", {}).pop(fmt, None)
+        song.set_compose(fmt, None)
     song.save()
     return _song_detail(song)
 
@@ -2176,9 +2240,9 @@ def remove_song_clip(song_id: str, clip_id: str):
             dst = dst.with_name(f"{dst.stem} ({uuid.uuid4().hex[:4]}){dst.suffix}")
         shutil.move(str(file), str(dst))
     song.data["clips"] = [c for c in song.clips() if c is not clip]
-    for fmt, rel in list((song.data.get("compose") or {}).items()):
-        if rel == clip.get("file"):
-            song.data["compose"].pop(fmt)
+    for v in song.videos():
+        if v.get("source") == clip.get("file"):
+            v["source"] = None
     song.save()
     return _song_detail(song)
 
@@ -2198,7 +2262,9 @@ def trash_song_file(song_id: str, path: str):
     for key in ("master", "lyrics", "timings"):
         if song.data.get(key) == rel:
             song.data[key] = None
-    song.data["compose"] = {f: v for f, v in (song.data.get("compose") or {}).items() if v != rel}
+    for v in song.videos():
+        if v.get("source") == rel:
+            v["source"] = None
     song.data["clips"] = [c for c in song.clips() if c.get("file") != rel]
     song.save()
     return _song_detail(song)

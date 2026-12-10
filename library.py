@@ -25,7 +25,7 @@ SONGS_DIRNAME = "songs"
 INBOX_DIRNAME = "inbox"
 DATA_DIRNAME = ".content_tools"
 SONG_FILE = "song.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".m4a"}
 FORMAT_IDS = ("mobile", "youtube")
@@ -63,11 +63,81 @@ def default_song_data(name: str) -> dict:
         "master": None,
         "lyrics": None,
         "timings": None,
-        "compose": {},
+        "videos": [],
         "formats": {},
         "clips": [],
         "snippet": {},
     }
+
+
+def slug_tag(text: str) -> str:
+    """A video tag: lowercase letters, digits and dashes (``"FL Studio take 2"`` -> ``fl-studio-take-2``)."""
+    tag = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")[:40].strip("-")
+    return tag or "video"
+
+
+def video_id(fmt: str, tag: str) -> str:
+    return f"{fmt}-{tag}"
+
+
+def _look_from_edit(edit: dict) -> dict:
+    """The look an old (schema 1) edit clip carried inside its settings."""
+    old = edit.get("look") if isinstance(edit.get("look"), dict) else {}
+    aesthetics = dict(old.get("aesthetics") or {})
+    aesthetics["enabled"] = bool(edit.get("fx"))
+    return {
+        "style": old.get("style"),
+        "aesthetics": aesthetics,
+        "captions": bool(edit.get("captions")),
+        "safe_area": bool(edit.get("safe_area")),
+        "preset": old.get("preset") or None,
+    }
+
+
+def upgrade_song_data(data: dict) -> tuple[dict, bool]:
+    """Schema 1 (one ``compose`` file per format, edits stored on clips) -> schema 2 (``videos``).
+
+    Pure data: no file is moved. Returns ``(data, changed)``."""
+    if isinstance(data.get("videos"), list):
+        return data, False
+    data = json.loads(json.dumps(data))  # never mutate the caller's copy
+    videos: list[dict] = []
+    formats = data.get("formats") or {}
+    for fmt in FORMAT_IDS:
+        rel = (data.get("compose") or {}).get(fmt)
+        if not rel:
+            continue
+        try:
+            offset = float((formats.get(fmt) or {}).get("time_offset", 0.0))
+        except (TypeError, ValueError):
+            offset = 0.0
+        videos.append({"id": video_id(fmt, "main"), "tag": "main", "format": fmt, "kind": "lyric",
+                       "source": rel, "time_offset": round(offset, 3), "look": None, "edit": None})
+    used = {v["id"] for v in videos}
+    for clip in data.get("clips") or []:
+        edit = clip.get("edit")
+        if not isinstance(edit, dict):
+            continue
+        tag = base = slug_tag(clip.get("label") or Path(clip.get("file") or "edit").stem)
+        n = 2
+        while video_id("mobile", tag) in used:
+            tag, n = f"{base}-{n}", n + 1
+        used.add(video_id("mobile", tag))
+        settings = {k: v for k, v in edit.items() if k not in ("look", "fx", "captions", "safe_area")}
+        if clip.get("song_position"):
+            settings["song_position"] = clip["song_position"]
+        videos.append({"id": video_id("mobile", tag), "tag": tag, "format": "mobile", "kind": "edit",
+                       "source": clip.get("file"), "time_offset": 0.0, "look": _look_from_edit(edit),
+                       "edit": settings})
+        clip.pop("edit", None)
+        clip.pop("song_position", None)
+    data["videos"] = videos
+    data.pop("compose", None)
+    for fmt in list(formats):
+        if isinstance(formats[fmt], dict):
+            formats[fmt].pop("time_offset", None)
+    data["version"] = SCHEMA_VERSION
+    return data, True
 
 
 class Song:
@@ -76,6 +146,7 @@ class Song:
     def __init__(self, folder: Path, data: dict | None = None):
         self.folder = Path(folder)
         loaded = data if data is not None else read_json(self.folder / SONG_FILE, {})
+        loaded, self.upgraded = upgrade_song_data(loaded) if loaded else (loaded, False)
         self.data = {**default_song_data(self.folder.name), **loaded}
 
     # ---- identity ----
@@ -129,13 +200,78 @@ class Song:
             p = None
         return p or self.folder / f"{self.name} - timings.json"
 
-    def compose(self, fmt: str) -> Path | None:
-        rel = (self.data.get("compose") or {}).get(fmt)
+    # ---- videos (schema 2): each is a source + a format + its own look and exports ----
+    def videos(self) -> list[dict]:
+        return self.data.setdefault("videos", [])
+
+    def video(self, vid: str | None) -> dict | None:
+        return next((v for v in self.videos() if v.get("id") == vid), None) if vid else None
+
+    def default_video(self, fmt: str, kind: str = "lyric") -> dict | None:
+        """The first video of that format and kind (what a request without ``video`` means)."""
+        return next((v for v in self.videos() if v.get("format") == fmt and v.get("kind") == kind), None)
+
+    def add_video(self, fmt: str, tag: str, source: str | None = None, kind: str = "lyric",
+                  look: dict | None = None, edit: dict | None = None) -> dict:
+        if fmt not in FORMAT_IDS:
+            raise ValueError(f"Unknown format {fmt!r}")
+        if kind not in ("lyric", "edit"):
+            raise ValueError(f"Unknown kind {kind!r}")
+        if source:
+            self.path(source)  # refuses anything outside the song folder
+        tag = base = slug_tag(tag)
+        n = 2
+        while self.video(video_id(fmt, tag)):
+            tag, n = f"{base}-{n}", n + 1
+        v = {"id": video_id(fmt, tag), "tag": tag, "format": fmt, "kind": kind, "source": source or None,
+             "time_offset": 0.0, "look": look, "edit": edit if kind == "edit" else None}
+        self.videos().append(v)
+        return v
+
+    def remove_video(self, vid: str) -> bool:
+        before = len(self.videos())
+        self.data["videos"] = [v for v in self.videos() if v.get("id") != vid]
+        return len(self.videos()) != before
+
+    def video_source(self, v: dict | None) -> Path | None:
         try:
-            p = self.path(rel)
+            p = self.path((v or {}).get("source"))
         except ValueError:
             return None
         return p if p and p.is_file() else None
+
+    def lyric_output(self, v: dict) -> Path:
+        """Where a lyric video's render goes (``main`` keeps the old ``<song> - lyrics.mp4`` name)."""
+        tail = "lyrics" if v.get("tag") == "main" else f"{v.get('tag')} - lyrics"
+        return self.exports_dir(v.get("format") or "mobile") / f"{self.name} - {tail}.mp4"
+
+    def edit_output(self, v: dict) -> Path:
+        return self.edits_dir / f"{self.name} - {v.get('tag')}.mp4"
+
+    def video_export(self, v: dict | None) -> Path | None:
+        """The rendered result of a video, if there is one."""
+        if not v:
+            return None
+        p = self.edit_output(v) if v.get("kind") == "edit" else self.lyric_output(v)
+        return p if p.is_file() else None
+
+    def compose(self, fmt: str) -> Path | None:
+        """The source of the format's default lyric video (schema 1's ``compose[fmt]``)."""
+        return self.video_source(self.default_video(fmt))
+
+    def set_compose(self, fmt: str, rel: str | None) -> dict | None:
+        """Point the format's default lyric video at ``rel`` (creating ``<fmt>-main`` if needed)."""
+        v = self.default_video(fmt)
+        if rel is None:
+            if v:
+                v["source"] = None
+            return v
+        if v is None:
+            v = self.add_video(fmt, "main", rel)
+        else:
+            self.path(rel)
+            v["source"] = rel
+        return v
 
     @property
     def footage_dir(self) -> Path:
@@ -156,18 +292,24 @@ class Song:
         return self.exports_dir("mobile") / "edits"
 
     def lyric_video(self, fmt: str) -> Path | None:
-        p = self.exports_dir(fmt) / f"{self.name} - lyrics.mp4"
+        """The rendered lyric video of the format's default video."""
+        v = self.default_video(fmt)
+        p = self.lyric_output(v) if v else self.exports_dir(fmt) / f"{self.name} - lyrics.mp4"
         return p if p.is_file() else None
 
     # ---- settings ----
-    def time_offset(self, fmt: str) -> float:
+    def time_offset(self, fmt: str, vid: str | None = None) -> float:
+        v = self.video(vid) if vid else self.default_video(fmt)
         try:
-            return float(((self.data.get("formats") or {}).get(fmt) or {}).get("time_offset", 0.0))
+            return float((v or {}).get("time_offset", 0.0) or 0.0)
         except (TypeError, ValueError):
             return 0.0
 
-    def set_time_offset(self, fmt: str, value: float) -> None:
-        self.data.setdefault("formats", {}).setdefault(fmt, {})["time_offset"] = round(float(value), 3)
+    def set_time_offset(self, fmt: str, value: float, vid: str | None = None) -> None:
+        v = self.video(vid) if vid else self.default_video(fmt)
+        if v is None:
+            v = self.add_video(fmt, "main")
+        v["time_offset"] = round(float(value), 3)
 
     # ---- clips ----
     def clips(self) -> list[dict]:
@@ -189,7 +331,7 @@ class Song:
 
     def untracked_footage(self) -> list[Path]:
         """Videos in ``footage/`` that no clip, compose slot or Oto group accounts for."""
-        known = {c.get("file") for c in self.clips()} | set((self.data.get("compose") or {}).values())
+        known = {c.get("file") for c in self.clips()} | {v.get("source") for v in self.videos()}
         found = []
         if self.footage_dir.is_dir():
             for p in sorted(self.footage_dir.iterdir()):
@@ -200,7 +342,13 @@ class Song:
 
     # ---- persistence ----
     def save(self) -> None:
-        write_json_atomic(self.folder / SONG_FILE, self.data)
+        target = self.folder / SONG_FILE
+        if self.upgraded:  # keep the schema-1 file once, so the upgrade can be undone by hand
+            backup = target.with_name(f"{SONG_FILE}.v1.bak")
+            if target.is_file() and not backup.exists():
+                shutil.copyfile(target, backup)
+            self.upgraded = False
+        write_json_atomic(target, self.data)
 
     def summary(self) -> dict:
         oto = sorted(self.oto_dir.glob("*.mp4")) if self.oto_dir.is_dir() else []
@@ -221,6 +369,9 @@ class Song:
             "edits": count(self.edits_dir, "*.mp4"),
             "oto_pieces": len(oto),
             "clips": len(self.clips()),
+            "videos": [{"id": v.get("id"), "tag": v.get("tag"), "format": v.get("format"), "kind": v.get("kind"),
+                        "source": bool(self.video_source(v)), "rendered": bool(self.video_export(v))}
+                       for v in self.videos()],
             "untracked": len(self.untracked_footage()),
         }
 
@@ -272,7 +423,7 @@ class Library:
             raise FileExistsError(f"A song called {folder_name!r} already exists.")
         folder.mkdir(parents=True)
         (folder / "footage").mkdir()
-        song = Song(folder, {"name": folder_name, **fields})
+        song = Song(folder, {**default_song_data(folder_name), "name": folder_name, **fields})
         song.save()
         return song
 

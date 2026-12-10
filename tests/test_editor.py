@@ -221,7 +221,7 @@ class TestEditApi(unittest.TestCase):
         rel = "footage/song - Compose.mp4"
         make_video(self.song.folder / rel, "108x192")
         fresh = library.Song(self.song.folder)
-        fresh.data["compose"]["mobile"] = rel
+        fresh.set_compose("mobile", rel)
         fresh.save()
         names = [s["name"] for s in self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"]]
         self.assertEqual(names, ["take 1.mp4"])
