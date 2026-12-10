@@ -313,6 +313,27 @@ class TestEditApi(unittest.TestCase):
         pos = library.Song(self.song.folder).clip_for_file("footage/take 1.mp4")["song_position"]
         self.assertEqual(pos["master"], "song.wav")
 
+    def test_frame_says_whether_a_lyric_is_on_screen(self):
+        self._with_lyrics()  # one line at 0.2-1.5 s of the song
+        look = {"look": {"style": {}}}
+        # the recording is the master from 3 s on, so its in point 0 = song 3 s: the line is long gone
+        r = self.client.post("/api/edit-frame", json={**self.base, "t": 1, "captions": True, "start": 0, **look})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn(r.headers["X-Lyrics"], ("on", "none"))
+        self.assertNotIn("X-Lyrics-Next", r.headers)  # nothing comes after it
+        r = self.client.post("/api/edit-frame", json={**self.base, "t": 1, **look})
+        self.assertNotIn("X-Lyrics", r.headers)  # lyrics off: no claim either way
+
+    def test_lyric_state_reports_the_next_line(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "t.json"
+            f.write_text(json.dumps([{"start": 5.0, "end": 6.0, "text": "x", "words": []}]))
+            self.assertEqual(editor.lyric_state(f, 0.0, 1.0), {"active": False, "next": 5.0})
+            self.assertEqual(editor.lyric_state(f, 0.0, 5.5), {"active": True, "next": None})
+            self.assertEqual(editor.lyric_state(f, -3.0, 1.0), {"active": False, "next": 2.0})
+
     def test_lyrics_need_a_master_and_timings(self):
         add_song(self.root, "bare")
         from helpers import make_video

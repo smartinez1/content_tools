@@ -540,24 +540,6 @@
       </div>
 
       <div class="panel-section">
-        <div class="section-title"><span>Look</span></div>
-        <select id="editLook" class="full-select"><option value="studio">Same as Studio</option></select>
-        <div class="edit-toggles edit-looks">
-          <label><input type="checkbox" id="editFx"> Lo-Fi effects</label>
-          <label><input type="checkbox" id="editCaptions"> Lyrics</label>
-          <label><input type="checkbox" id="editSafeArea"> Keep inside the safe area</label>
-        </div>
-        <div class="control-group" id="editNudgeGroup">
-          <label for="editNudge">Lyrics timing (<span id="editNudgeVal">0.00</span> s)</label>
-          <input type="range" id="editNudge" min="-2" max="2" step="0.05" value="0">
-        </div>
-        <p class="fx-note" id="editLookNote"></p>
-        <div class="stitch-folder-row">
-          <button id="btnEditPreview" class="btn-secondary" type="button">&#9654; Preview 5 s</button>
-        </div>
-      </div>
-
-      <div class="panel-section">
         <div class="section-title"><span>Sound</span></div>
         <label class="switch-label"><input type="radio" name="stitchAudio" value="pieces"> Pieces' own sound (sample-accurate joins, only if exported with <b>No fade</b>)</label>
         <label class="switch-label"><input type="radio" name="stitchAudio" value="master" checked> Song master (recommended: Oto's default fade-out leaves a dip at every join)</label>
@@ -672,11 +654,31 @@
       </div>
 
       <div class="panel-section">
+        <div class="section-title"><span>Look</span></div>
+        <select id="editLook" class="full-select"><option value="studio">Same as Studio</option></select>
+        <div class="edit-toggles edit-looks">
+          <label><input type="checkbox" id="editFx"> Lo-Fi effects</label>
+          <label><input type="checkbox" id="editCaptions"> Lyrics</label>
+          <label><input type="checkbox" id="editSafeArea"> Keep inside the safe area</label>
+        </div>
+        <div class="control-group" id="editNudgeGroup">
+          <label for="editNudge">Lyrics timing (<span id="editNudgeVal">0.00</span> s)</label>
+          <input type="range" id="editNudge" min="-2" max="2" step="0.05" value="0">
+        </div>
+        <p class="fx-note" id="editLookNote"></p>
+        <div class="stitch-folder-row">
+          <button id="btnEditPreview" class="btn-secondary" type="button">&#9654; Preview 5 s</button>
+        </div>
+      </div>
+
+      <div class="panel-section">
         <div class="section-title"><span>Result (9:16)</span></div>
         <div class="edit-result" id="editResultBox">
           <img id="editResult" alt="" hidden>
           <div id="editOverlay" class="reels-overlay" hidden></div>
         </div>
+        <p class="fx-note" id="editShotNote"></p>
+        <button id="btnJumpLyric" class="btn-tiny" type="button" hidden>Jump to the next lyric</button>
         <div class="edit-toggles">
           <label><input type="checkbox" id="editReels"> Reels overlay</label>
           <label><input type="checkbox" id="editSafe" checked> Safe box guide</label>

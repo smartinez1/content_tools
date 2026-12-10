@@ -307,6 +307,7 @@
     clearInterval(jobTimer);
     jobTimer = null;
     if (job?.status === "completed") {
+      document.dispatchEvent(new CustomEvent("ct:library")); // the song's version for this format changed
       const warn = /Warning/.test(job.message);
       els.jobMessage.style.color = warn ? "var(--accent-primary)" : "";
       els.jobMessage.replaceChildren(

@@ -971,3 +971,4 @@ body {
 .songs-layout .lines-card { flex: none; }
 .studio-only[hidden] { display: none !important; }
 #editZoomGroup[hidden], #editFitYGroup[hidden], #editNudgeGroup[hidden], .edit-cutbox[hidden] { display: none !important; }
+#formatSwitch[hidden] { display: none !important; }

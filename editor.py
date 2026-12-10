@@ -229,6 +229,17 @@ def frame_image(src: Path, t: float, s: dict, info: dict, *, ass_file: Path | No
     return proc.stdout
 
 
+def lyric_state(timings_file: Path, time_offset: float, local_t: float) -> dict:
+    """Is a lyric line on screen at clip time ``local_t``? ``next`` is when the next one starts (clip
+    time), so the UI can say "nothing is sung here, the next line is at 0:07"."""
+    lines = json.loads(Path(timings_file).read_text(encoding="utf-8"))
+    spans = sorted((float(ln["start"]) + time_offset - 0.15, float(ln["end"]) + time_offset + 0.25,
+                    float(ln["start"]) + time_offset) for ln in lines)
+    active = any(a <= local_t <= b for a, b, _ in spans)
+    upcoming = [start for _, _, start in spans if start > local_t]
+    return {"active": active, "next": round(min(upcoming), 2) if upcoming else None}
+
+
 def lyrics_ass(timings_file: Path, style: dict | None, length: float, *, time_offset: float,
                safe_area=None, ref: tuple[int, int] | None = None) -> str:
     """ASS text for a clip: the song's lyric lines moved by ``time_offset`` so that clip time 0 is the

@@ -21,6 +21,8 @@
   let detail = null; // /api/library/songs/<id>
   let started = false;
 
+  // tell the Studio (and the picker's "no video" labels) that files were added, replaced or assigned
+  const libraryChanged = () => document.dispatchEvent(new CustomEvent("ct:library"));
   const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
   const q = encodeURIComponent;
 
@@ -158,6 +160,7 @@
     } catch (e) {
       return alert(e.message);
     }
+    libraryChanged();
     await loadLibrary();
   }
 
@@ -253,6 +256,7 @@
     } catch (e) {
       alert(e.message);
     }
+    libraryChanged();
     await loadLibrary();
   }
   const setCompose = (fmt, path) => mutate(() => api(`/api/library/songs/${q(detail.id)}/compose`, { method: "PUT", body: { format: fmt, path } }));
@@ -297,6 +301,7 @@
       if (isAudio && detail.master && !confirm("This song already has a master. Replace it? (the old one goes to the trash)")) continue;
       await upload(f, isAudio ? "master" : els.dropRole.value, isAudio && !!detail.master);
     }
+    libraryChanged();
     await loadLibrary();
     setTimeout(() => els.uploads.replaceChildren(), 4000);
   }
