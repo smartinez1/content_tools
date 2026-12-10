@@ -206,17 +206,50 @@ class TestVideoApi(unittest.TestCase):
         look = self.client.get(f"{self.base}/videos/mobile-rec/look").json()["look"]
         self.assertTrue(look["aesthetics"]["enabled"])  # the toggle lives in the video's look
         self.assertFalse(look["captions"])
-        for url, body in (("/api/fx-frame", {"time_sec": 0.2}), ("/api/fx-clip", {"time_sec": 0.2}),
-                          ("/api/preview", {}), ("/api/render", {}), ("/api/align", {})):
+        for url, body in (("/api/preview", {}), ("/api/render", {}), ("/api/align", {})):
             r = self.client.post(url, json={"song_name": "song", "video": "mobile-rec", **body})
             self.assertEqual(r.status_code, 400, (url, r.text))
             self.assertIn("edit video", r.json()["detail"])
+        # the stage plays a framed copy: nothing to show until it is made
+        self.assertEqual(self.client.get("/api/video/source/song", params={"video": "mobile-rec"}).status_code, 404)
+        r = self.client.post("/api/fx-frame", json={"song_name": "song", "video": "mobile-rec", "time_sec": 0.2})
+        self.assertEqual(r.status_code, 404)
+        prep = self.client.post("/api/video-prepare", json={"song": "song", "video": "mobile-rec"}).json()
+        self.assertFalse(prep["ready"])
+        self.assertIsNone(prep["offset"])  # no master / timings in this song
+        self.assertIn("master", prep["offset_note"])
+        self._wait(prep["job_id"])
+        again = self.client.post("/api/video-prepare", json={"song": "song", "video": "mobile-rec"}).json()
+        self.assertTrue(again["ready"])
+        self.assertEqual(again["key"], prep["key"])
+        self.assertEqual(self.client.get("/api/video/source/song", params={"video": "mobile-rec"}).status_code, 200)
+        r = self.client.post("/api/fx-frame", json={"song_name": "song", "video": "mobile-rec", "time_sec": 0.2})
+        self.assertEqual(r.status_code, 200, r.text)
+        # a different crop is a different copy, the old one is cleaned up when the new one is made
+        self.client.put("/api/edit-settings", json={"song": "song", "path": "footage/rec.mp4",
+                                                     "settings": {"start": 0, "end": 1, "zoom": 2}})
+        changed = self.client.post("/api/video-prepare", json={"song": "song", "video": "mobile-rec"}).json()
+        self.assertNotEqual(changed["key"], prep["key"])
+        self._wait(changed["job_id"])
+        copies = list((self.root / ".content_tools" / "proxies" / "song").glob("mobile-rec-*.mp4"))
+        self.assertEqual([c.stem for c in copies], [changed["key"]])
         # a look saved in the Look tab is what the Edit tab's frame uses without being told
         self.client.put(f"{self.base}/videos/mobile-rec/look", json={"style": {"font_size": 33}})
         rows = self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"]
         row = next(r for r in rows if r["name"] == "rec.mp4")
         self.assertEqual(row["settings"]["look"]["style"]["font_size"], 33)
         self.assertEqual(row["output_name"], "song - rec")
+
+    def _wait(self, job_id):
+        import time
+
+        for _ in range(300):
+            job = self.client.get(f"/api/jobs/{job_id}").json()
+            if job["status"] in ("completed", "failed", "cancelled"):
+                self.assertEqual(job["status"], "completed", job.get("message"))
+                return job
+            time.sleep(0.1)
+        self.fail("job did not finish")
 
     def test_the_detected_reference_is_the_aligned_video(self):
         main = self.client.get(f"{self.base}/videos").json()["videos"]
