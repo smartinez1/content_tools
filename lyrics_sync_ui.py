@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -70,6 +71,7 @@ from stitch_segments import (
 from video_fx import (
     AestheticConfig,
     aesthetic_schema,
+    apply_fx_to_frame,
     process_video_lofi,
     render_fx_clip,
     render_fx_frame,
@@ -1534,6 +1536,9 @@ def edit_sources(song: str | None = None):
         "inbox": _rel(lib().inbox_dir),
         "sources": sources,
         "master": owner.master.name if owner.master else None,
+        "lyrics_ready": bool(owner.timings),
+        "edit_defaults": owner.data.get("edit_defaults") or {},
+        "mobile_offset": owner.time_offset(DEFAULT_FORMAT),
         "output": _rel(owner.edits_dir),
         "out": {"width": editor.OUT_W, "height": editor.OUT_H, "fps": editor.OUT_FPS},
     }
@@ -1577,24 +1582,121 @@ def start_edit_proxy(payload: dict = Body(...)):
     return {"job_id": job.id}
 
 
-def _edit_rect(src: Path, payload: dict):
-    info = editor.probe(src)
-    s = editor.normalise_settings(payload, info)
-    return info, s, editor.crop_rect(info["width"], info["height"], s["cx"], s["cy"], s["zoom"])
+def _edit_position(owner: library.Song, src: Path, start: float) -> dict | None:
+    """Where the recording's in point sits in the song's master (cached on the clip while the in
+    point and the master stay the same). ``None`` when the song has no master."""
+    master = owner.master
+    if master is None:
+        return None
+    rel = owner.rel(src)
+    cached = (owner.clip_for_file(rel) or {}).get("song_position")
+    if (isinstance(cached, dict) and cached.get("master") == master.name
+            and abs(float(cached.get("at", -1)) - start) < 0.01):
+        return cached
+    found = editor.find_in_master(master, src, clip_start=start)
+    entry = {"at": round(start, 3), "position": round(found["position"], 3),
+             "confidence": round(found["confidence"], 3), "master": master.name}
+    owner.add_clip(rel, "recording")["song_position"] = entry
+    owner.save()
+    return entry
+
+
+def _master_lag(owner: library.Song) -> float:
+    """How much later the master plays the song than the phone video the lyrics were timed on
+    (measured once, cached in song.json)."""
+    master, mobile = owner.master, owner.compose("mobile")
+    if master is None or mobile is None:
+        return 0.0
+    key = [master.name, mobile.name, master.stat().st_size, mobile.stat().st_size]
+    slot = owner.data.setdefault("formats", {}).setdefault("mobile", {})
+    cached = slot.get("master_lag")
+    if isinstance(cached, dict) and cached.get("key") == key:
+        return float(cached.get("value", 0.0))
+    try:
+        found = estimate_offset(mobile, master)
+    except RuntimeError:
+        return 0.0
+    value = found["offset"] if found["confidence"] >= 0.15 and abs(found["offset"]) <= MAX_TIME_OFFSET else 0.0
+    slot["master_lag"] = {"key": key, "value": value}
+    owner.save()
+    return value
+
+
+def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: Path, *,
+                  start: float | None = None, length: float | None = None) -> dict:
+    """Everything an export or a preview needs besides the picture maths: the song position (for the
+    master's sound and the lyrics), the lyric subtitle file, the safe area and the effect config.
+    ``start``/``length`` describe a window inside the selected range (previews)."""
+    start = s["start"] if start is None else start
+    length = (s["end"] - s["start"]) if length is None else length
+    plan = {"entry": None, "master_position": None, "ass": None, "safe_area": None, "fx": None, "note": ""}
+    if s["captions"] and owner.master is None:
+        raise HTTPException(status_code=400, detail="Lyrics need the song's master audio (add it in the Songs tab).")
+    if s["captions"] and owner.timings is None:
+        raise HTTPException(status_code=400, detail="This song has no lyric timings yet (run Re-align in the Studio).")
+    if s["captions"] or s["audio"] == "master":
+        entry = _edit_position(owner, src, s["start"])
+        plan["entry"] = entry
+        if entry and entry["confidence"] >= editor.MIN_CONFIDENCE:
+            plan["master_position"] = entry["position"] + (start - s["start"])
+            plan["note"] = f" Master matched at {entry['position']:.2f} s ({entry['confidence']:.0%})."
+        elif s["captions"]:
+            raise HTTPException(
+                status_code=422,
+                detail=f"No clear match with the master ({(entry or {}).get('confidence', 0):.0%}), so the "
+                       "lyrics can't be placed. Try an in point where the song is audible.",
+            )
+        elif entry:
+            plan["note"] = (f" The master did not match ({entry['confidence']:.0%}), so the recording's"
+                            " own sound was used.")
+    if s["safe_area"]:
+        plan["safe_area"] = parse_safe_area(True, DEFAULT_FORMAT)
+    if s["captions"]:
+        offset = owner.time_offset(DEFAULT_FORMAT) + _master_lag(owner) - plan["master_position"] + s["lyrics_nudge"]
+        text = editor.lyrics_ass(owner.timings, s["look"]["style"], length, time_offset=offset,
+                                 safe_area=plan["safe_area"], ref=FORMATS[DEFAULT_FORMAT]["ref"])
+        plan["ass"] = scratch / "lyrics.ass"
+        plan["ass"].write_text(text, encoding="utf-8")
+    if s["fx"]:
+        plan["fx"] = AestheticConfig.from_dict(s["look"]["aesthetics"] or {})
+    return plan
+
+
+def _http_detail(e: Exception) -> str:
+    return str(getattr(e, "detail", None) or e)
 
 
 @app.post("/api/edit-frame")
 def edit_frame(payload: dict = Body(...)):
-    """The frame at time ``t`` cropped exactly like the export (``crop: false`` = the full frame)."""
-    src = _edit_source(song_or_404(payload.get("song")), payload.get("path"))
+    """The frame at time ``t`` as the export draws it: crop or fit, safe area, lyrics and (with
+    ``fx``) the Lo-Fi effects. ``crop: false`` gives the full source frame."""
+    owner = song_or_404(payload.get("song"))
+    src = _edit_source(owner, payload.get("path"))
     try:
-        info, s, rect = _edit_rect(src, payload)
+        info = editor.probe(src)
+        s = editor.normalise_settings(payload, info)
+        geo = editor.picture_geometry(s, info)
         try:
             t = float(payload.get("t", 0))
         except (TypeError, ValueError):
             t = 0.0
         t = max(0.0, min(t if math.isfinite(t) else 0.0, max(0.0, info["duration"] - 0.05)))
-        jpeg = editor.frame_jpeg(src, t, rect if payload.get("crop", True) else None)
+        if not payload.get("crop", True):
+            jpeg = editor.frame_jpeg(src, t, None)
+        else:
+            with tempfile.TemporaryDirectory(prefix="edit_frame_") as tmp:
+                plan = _edit_prepare(owner, src, info, s, Path(tmp))
+                jpeg = editor.frame_image(src, t, s, info, ass_file=plan["ass"], safe_area=plan["safe_area"],
+                                          local_t=max(0.0, t - s["start"]))
+            if plan["fx"] is not None:
+                import numpy as np
+
+                img = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+                img = apply_fx_to_frame(img, src, t, plan["fx"], total=info["duration"], src_fps=info["fps"])
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                if not ok:
+                    raise RuntimeError("Could not encode the preview frame")
+                jpeg = buf.tobytes()
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
     return Response(
@@ -1602,8 +1704,8 @@ def edit_frame(payload: dict = Body(...)):
         media_type="image/jpeg",
         headers={
             "Cache-Control": "no-store",
-            "X-Crop": ",".join(map(str, rect)),
-            "X-Upscale": f"{editor.upscale_factor(rect):.2f}",
+            "X-Crop": ",".join(map(str, geo["rect"])),
+            "X-Upscale": f"{geo['upscale']:.2f}",
         },
     )
 
@@ -1637,8 +1739,52 @@ def put_edit_settings(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="settings required")
     clip = owner.add_clip(owner.rel(src), "recording")
     clip["edit"] = settings
+    try:
+        info = editor.probe(src)
+        region = editor.normalise_region(settings.get("region"), info["width"], info["height"])
+        regions = owner.data.setdefault("edit_defaults", {}).setdefault("regions", {})
+        size = f"{info['width']}x{info['height']}"
+        if region == editor.normalise_region(None, info["width"], info["height"]):
+            regions.pop(size, None)
+        else:
+            regions[size] = list(region)
+    except RuntimeError:
+        pass
     owner.save()
     return {"ok": True}
+
+
+def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job: "Job", scratch: Path, output: Path, *,
+              start: float | None = None, length: float | None = None, preview: bool = False):
+    """Shared by the export and the preview: prepare, run ``editor.export`` into ``scratch`` and move it
+    to ``output``. Returns ``(result, note)``."""
+    work = Path(tempfile.mkdtemp(prefix="edit_job_"))
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if s["captions"] or s["audio"] == "master":
+            job.message = "Finding the song in the master..."
+        plan = _edit_prepare(owner, src, info, s, work, start=start, length=length)
+        if job.cancel_requested:
+            raise editor.EditCancelled()
+
+        def progress(fraction, message="Exporting..."):
+            job.progress = round(fraction * 100, 1)
+            job.message = f"{message} {job.progress:.0f}%"
+
+        run_s = {**s, "start": s["start"] if start is None else start}
+        run_s["end"] = run_s["start"] + (length if length is not None else s["end"] - s["start"])
+        result = editor.export(
+            src, scratch, run_s, info,
+            master=owner.master if s["audio"] == "master" else None, master_position=plan["master_position"],
+            on_progress=progress, cancel_check=lambda: job.cancel_requested,
+            ass_file=plan["ass"], safe_area=plan["safe_area"], fx_config=plan["fx"],
+            out_w=540 if preview else editor.OUT_W, out_h=960 if preview else editor.OUT_H, fast=preview,
+        )
+        os.replace(scratch, output)
+        return result, plan["note"]
+    finally:
+        scratch.unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 @app.post("/api/edit-export")
@@ -1650,9 +1796,10 @@ def start_edit_export(payload: dict = Body(...)):
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
     s = editor.normalise_settings(payload.get("settings") or {}, info)
-    master = owner.master if s["audio"] == "master" else None
-    if s["audio"] == "master" and master is None:
+    if s["audio"] == "master" and owner.master is None:
         raise HTTPException(status_code=400, detail="This song has no master audio. Use the recording's sound.")
+    if s["captions"] and owner.master is None:
+        raise HTTPException(status_code=400, detail="Lyrics need the song's master audio (add it in the Songs tab).")
     name = re.sub(r"[^\w .()-]+", "_", (payload.get("name") or f"{src.stem} - edit").strip()) or "edit"
     output = owner.edits_dir / f"{name}.mp4"
     job = Job("edit", src.stem)
@@ -1664,54 +1811,72 @@ def start_edit_export(payload: dict = Body(...)):
         job.message = "Starting..."
         scratch = output.with_name(f"{output.stem}.part.mp4")
         try:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            position = None
-            note = ""
-            if master is not None:
-                job.message = "Finding the song in the master..."
-                found = editor.find_in_master(master, src, clip_start=s["start"])
-                if found["confidence"] >= editor.MIN_CONFIDENCE:
-                    position = found["position"]
-                    note = f" Master matched at {position:.2f} s ({found['confidence']:.0%})."
-                else:
-                    note = (
-                        f" The master did not match ({found['confidence']:.0%}), so the recording's"
-                        " own sound was used."
-                    )
-            if job.cancel_requested:
-                raise editor.EditCancelled()
-
-            def progress(fraction):
-                job.progress = round(fraction * 100, 1)
-                job.message = f"Exporting... {job.progress:.0f}%"
-
-            result = editor.export(
-                src, scratch, s, info, master=master, master_position=position,
-                on_progress=progress, cancel_check=lambda: job.cancel_requested,
-            )
-            os.replace(scratch, output)
+            result, note = _edit_job(owner, src, info, s, job, scratch, output)
             job.status = "completed"
             job.progress = 100.0
+            extras = ", ".join(x for x, on in (("Lo-Fi effects", result["fx"]), ("lyrics", result["captions"])) if on)
             job.message = (
                 f"Done: {result['seconds']:.1f} s, {result['width']}x{result['height']} @ "
-                f"{result['fps']} fps, sound from {result['audio']}." + note
+                f"{result['fps']} fps, sound from {result['audio']}." + (f" With {extras}." if extras else "") + note
             )
             if result["upscale"] > 1.5:
-                job.message += f" Warning: the crop is enlarged {result['upscale']:.1f}x, it may look soft."
+                job.message += f" Warning: the picture is enlarged {result['upscale']:.1f}x, it may look soft."
             job.output_url = f"/api/edit-output?song={quote(owner.id)}&name={quote(output.name)}"
             job.result = {**result, "output": _rel(output)}
         except editor.EditCancelled:
-            scratch.unlink(missing_ok=True)
             job.status = "cancelled"
             job.message = "Stopped."
         except Exception as e:
-            scratch.unlink(missing_ok=True)
             job.status = "failed"
-            job.error = str(e)
-            job.message = f"Error: {e}"
+            job.error = _http_detail(e)
+            job.message = f"Error: {job.error}"
 
     executor.submit(run)
     return {"job_id": job.id, "output": _rel(output)}
+
+
+@app.post("/api/edit-preview")
+def start_edit_preview(payload: dict = Body(...)):
+    """A short low-resolution run of the whole pipeline (lyrics, effects) starting at ``at``."""
+    owner = song_or_404(payload.get("song"))
+    src = _edit_source(owner, payload.get("path"))
+    try:
+        info = editor.probe(src)
+    except RuntimeError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    s = editor.normalise_settings(payload.get("settings") or {}, info)
+    try:
+        at = float(payload.get("at", s["start"]))
+    except (TypeError, ValueError):
+        at = s["start"]
+    at = editor.clamp(at if math.isfinite(at) else s["start"], s["start"], max(s["start"], s["end"] - 0.5))
+    length = round(min(float(payload.get("seconds") or 5.0), s["end"] - at, 15.0), 3)
+    prune_previews()
+    job = Job("edit-preview", src.stem)
+    with jobs_lock:
+        jobs[job.id] = job
+    output = previews_dir() / f"{job.id}.mp4"
+
+    def run():
+        job.status = "running"
+        job.message = "Starting..."
+        try:
+            _edit_job(owner, src, info, s, job, previews_dir() / f"{job.id}.part.mp4", output,
+                      start=at, length=length, preview=True)
+            job.status = "completed"
+            job.progress = 100.0
+            job.message = "Preview ready."
+            job.output_url = f"/api/video/preview/{job.id}"
+        except editor.EditCancelled:
+            job.status = "cancelled"
+            job.message = "Stopped."
+        except Exception as e:
+            job.status = "failed"
+            job.error = _http_detail(e)
+            job.message = f"Error: {job.error}"
+
+    executor.submit(run)
+    return {"job_id": job.id}
 
 
 @app.get("/api/edit-output")

@@ -951,8 +951,6 @@ def render_fx_frame(
     try:
         src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         total = (int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1) / src_fps
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         time_sec = min(max(float(time_sec), 0.0), max(total - 1.0 / src_fps, 0.0))
         cap.set(cv2.CAP_PROP_POS_MSEC, time_sec * 1000.0)
         ret, frame = cap.read()
@@ -965,14 +963,30 @@ def render_fx_frame(
         frame = frame_transform(frame)
     if not apply_fx:
         return frame
-    height, width = frame.shape[:2]
+    return apply_fx_to_frame(frame, video, time_sec, cfg, window=window, total=total, src_fps=src_fps)
 
+
+def apply_fx_to_frame(
+    frame: np.ndarray,
+    audio_path: Path,
+    time_sec: float,
+    config: AestheticConfig | None = None,
+    window: float = 10.0,
+    total: float | None = None,
+    src_fps: float = 30.0,
+) -> np.ndarray:
+    """The effect stack on a ready frame, driven by the sound of ``audio_path`` around ``time_sec``
+    (the same ``window``-second analysis a 10 s preview does). ``total`` is the length of the media."""
+    cfg = config or AestheticConfig()
+    height, width = frame.shape[:2]
+    if total is None:
+        total = time_sec + window
     out_fps = cfg.target_fps if cfg.framerate_decimate else src_fps
     start = max(0.0, time_sec - window / 2.0)
     duration = max(min(window, total - start), 1.0 / out_fps)
     n_frames = max(1, int(duration * out_fps))
     with tempfile.TemporaryDirectory(prefix="lofi_frame_") as tmp:
-        low, mid, high = audio_curves(video, start, duration, n_frames, cfg, out_fps, Path(tmp))
+        low, mid, high = audio_curves(audio_path, start, duration, n_frames, cfg, out_fps, Path(tmp))
     idx = min(n_frames - 1, max(0, int(round((time_sec - start) * out_fps))))
 
     rng = np.random.default_rng(cfg.seed if cfg.seed >= 0 else 0)

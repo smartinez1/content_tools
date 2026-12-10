@@ -905,6 +905,14 @@ def safe_area_filter(safe_area: tuple[int, int, int, int], ref=SAFE_AREA_REF) ->
     )
 
 
+def stage_ass(ass_file: Path) -> str:
+    """ffmpeg ``ass=`` filter for a subtitle file. libass filter paths cannot contain unescaped
+    spaces/colons, so the file is staged at a space-free temp path."""
+    temp_ass = Path(tempfile.mkdtemp(prefix="lyrics_sync_ass_")) / "lyrics.ass"
+    shutil.copyfile(ass_file, temp_ass)
+    return f"ass={temp_ass}"
+
+
 def render(
     video: Path,
     ass_file: Path,
@@ -917,10 +925,7 @@ def render(
     safe_area_ref=SAFE_AREA_REF,
     encode_profile: str | None = None,
 ):
-    # libass filter paths cannot contain unescaped spaces/colons, so stage a copy.
-    temp_ass = Path(tempfile.mkdtemp(prefix="lyrics_sync_ass_")) / "lyrics.ass"
-    shutil.copyfile(ass_file, temp_ass)
-    ass_arg = f"ass={temp_ass}"
+    ass_arg = stage_ass(ass_file)
     if safe_area:
         # Shrink the frame first, then burn the captions at full size on top of it.
         ass_arg = f"{safe_area_filter(safe_area, safe_area_ref)},{ass_arg}"

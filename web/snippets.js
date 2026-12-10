@@ -46,7 +46,7 @@
   let sources = [];
   let defaults = null;
   let transitions = new Set();
-  let playingSelection = false;
+  let stripRef = null;
   let jobTimer = null;
   let jobId = null;
   let frameUrl = null;
@@ -83,19 +83,7 @@
   const duration = () => (Number.isFinite(els.video.duration) ? els.video.duration : currentSource()?.duration || 0);
   const currentSource = () => sources.find((s) => s.name === els.song.value);
   const num = (el) => Number(el.value);
-  // times are shown as m:ss.cc; typing "70", "1:10" or "1:10.5" all work
-  function fmt(sec) {
-    const t = Math.max(0, Number(sec) || 0);
-    let m = Math.floor(t / 60);
-    let s = (t - m * 60).toFixed(2);
-    if (Number(s) >= 60) { m += 1; s = "0.00"; }
-    return `${m}:${s.padStart(5, "0")}`;
-  }
-  function parseTime(text) {
-    const parts = String(text).trim().replace(",", ".").split(":");
-    if (!parts.length || parts.length > 3) return NaN;
-    return parts.reduce((acc, p) => acc * 60 + (p === "" ? 0 : Number(p)), 0);
-  }
+  const { fmt, parseTime } = RangeStrip;
   const tval = (el) => {
     const v = parseTime(el.value);
     return Number.isFinite(v) ? v : 0;
@@ -155,12 +143,7 @@
     els.transDurVal.textContent = `${num(els.transDur).toFixed(2)} s`;
     els.cardDurVal.textContent = `${num(els.cardDur).toFixed(1)} s`;
     els.length.textContent = `${Math.max(0, e - s).toFixed(2)} s + ${num(els.cardDur).toFixed(1)} s card`;
-    const d = duration();
-    if (d > 0) {
-      els.stripSel.style.left = `${(s / d) * 100}%`;
-      els.stripSel.style.width = `${(Math.max(0, e - s) / d) * 100}%`;
-      els.stripHead.style.left = `${(els.video.currentTime / d) * 100}%`;
-    }
+    stripRef?.draw();
     saveSettings();
   }
 
@@ -348,73 +331,17 @@
     els.song.addEventListener("change", () => selectSong(els.song.value));
     els.video.addEventListener("loadedmetadata", refresh);
     els.video.addEventListener("timeupdate", refresh);
-    // Selection playback is watched every frame (timeupdate is too coarse, and right after a seek
-    // it can still report the old position and stop playback by mistake).
-    const watchSelection = () => {
-      if (playingSelection && !els.video.paused && !els.video.seeking) {
-        const end = tval(els.end);
-        if (els.video.currentTime >= end - 0.02) {
-          if (els.loop.checked) els.video.currentTime = tval(els.start);
-          else stopSelection();
-        }
-      }
-      requestAnimationFrame(watchSelection);
-    };
-    requestAnimationFrame(watchSelection);
     els.video.addEventListener("play", hideFrame);
     els.video.addEventListener("seeking", hideFrame);
     els.frame.addEventListener("click", hideFrame);
 
-    els.strip.addEventListener("click", (e) => {
-      const d = duration();
-      if (!d) return;
-      const r = els.strip.getBoundingClientRect();
-      els.video.currentTime = ((e.clientX - r.left) / r.width) * d;
+    const strip = RangeStrip.create({
+      strip: els.strip, sel: els.stripSel, head: els.stripHead, video: els.video,
+      duration, range: () => [tval(els.start), tval(els.end)],
+      onDragStart: hideFrame,
+      setRange: (s, e) => { els.start.value = fmt(s); els.end.value = fmt(e); refresh(); },
     });
-
-    // Drag the selection to move it, or its edges to trim it.
-    const MIN_LEN = 0.1;
-    els.stripSel.addEventListener("click", (e) => e.stopPropagation());
-    els.stripSel.addEventListener("pointerdown", (e) => {
-      const d = duration();
-      if (!d || e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const mode = e.target.dataset?.edge || "move";
-      const x0 = e.clientX;
-      const s0 = tval(els.start);
-      const e0 = tval(els.end);
-      const perPx = d / els.strip.getBoundingClientRect().width;
-      els.stripSel.setPointerCapture(e.pointerId);
-      els.stripSel.classList.add("dragging");
-      hideFrame();
-      const onMove = (ev) => {
-        const dt = (ev.clientX - x0) * perPx;
-        let s = s0;
-        let en = e0;
-        if (mode === "start") s = Math.max(0, Math.min(e0 - MIN_LEN, s0 + dt));
-        else if (mode === "end") en = Math.min(d, Math.max(s0 + MIN_LEN, e0 + dt));
-        else {
-          const shift = Math.max(-s0, Math.min(d - e0, dt));
-          s = s0 + shift;
-          en = e0 + shift;
-        }
-        els.start.value = fmt(s);
-        els.end.value = fmt(en);
-        // scrub the picture along the edge being moved
-        els.video.currentTime = mode === "end" ? en : s;
-        refresh();
-      };
-      const onUp = () => {
-        els.stripSel.classList.remove("dragging");
-        els.stripSel.removeEventListener("pointermove", onMove);
-        els.stripSel.removeEventListener("pointerup", onUp);
-        els.stripSel.removeEventListener("pointercancel", onUp);
-      };
-      els.stripSel.addEventListener("pointermove", onMove);
-      els.stripSel.addEventListener("pointerup", onUp);
-      els.stripSel.addEventListener("pointercancel", onUp);
-    });
+    stripRef = strip;
 
     els.start.addEventListener("change", () => setTime("start", tval(els.start)));
     els.end.addEventListener("change", () => setTime("end", tval(els.end)));
@@ -435,35 +362,9 @@
       })
     );
 
-    function stopSelection() {
-      playingSelection = false;
-      els.video.pause();
-      syncPlayButton();
-    }
-    function syncPlayButton() {
-      els.btnPlaySel.textContent = playingSelection && !els.video.paused ? "⏸ Pause" : "▶ Play selection";
-    }
-    els.btnPlaySel.addEventListener("click", () => {
-      if (playingSelection && !els.video.paused) {
-        stopSelection();
-        return;
-      }
-      const t = els.video.currentTime;
-      // resume from the playhead when it is inside the selection, otherwise start at the start
-      if (!(t >= tval(els.start) && t < tval(els.end) - 0.05)) els.video.currentTime = tval(els.start);
-      playingSelection = true;
-      els.video.play().catch(() => {});
-    });
-    els.video.addEventListener("play", syncPlayButton);
-    els.video.addEventListener("pause", syncPlayButton);
-    els.video.addEventListener("ended", () => {
-      if (playingSelection && els.loop.checked) {
-        els.video.currentTime = tval(els.start);
-        els.video.play().catch(() => {});
-      } else {
-        playingSelection = false;
-        syncPlayButton();
-      }
+    RangeStrip.player({
+      video: els.video, button: els.btnPlaySel,
+      range: () => [tval(els.start), tval(els.end)], loop: () => els.loop.checked,
     });
 
     [els.transDur, els.cardDur].forEach((el) => el.addEventListener("input", () => { hideFrame(); refresh(); }));

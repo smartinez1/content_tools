@@ -130,6 +130,65 @@ class TestMediaFunctions(unittest.TestCase):
             self.assertEqual(img.shape[:2], (1920, 1080))
 
 
+class TestRegionAndFit(unittest.TestCase):
+    def test_region_keeps_the_window_inside_the_cut_area(self):
+        # cut a 1920x1080 recording to 1920x1000 (a 80 px taskbar at the bottom)
+        region = (0, 0, 1920, 1000)
+        x, y, w, h = editor.crop_rect(1920, 1080, 0.5, 1.0, 1.0, region=region)
+        self.assertEqual((y, h), (0, 1000))
+        self.assertTrue(y + h <= 1000)
+        for cx, cy in [(-1, -1), (2, 2), (0, 1), (1, 0)]:
+            x, y, w, h = editor.crop_rect(1920, 1080, cx, cy, 2.5, region=(200, 100, 1000, 700))
+            self.assertTrue(200 <= x and x + w <= 1200 and 100 <= y and y + h <= 800, (cx, cy, x, y, w, h))
+            self.assertEqual((x % 2, y % 2, w % 2, h % 2), (0, 0, 0, 0))
+
+    def test_region_is_sanitised(self):
+        self.assertEqual(editor.normalise_region(None, 1920, 1080), (0, 0, 1920, 1080))
+        self.assertEqual(editor.normalise_region("junk", 1920, 1080), (0, 0, 1920, 1080))
+        self.assertEqual(editor.normalise_region([float("nan"), 0, 5, 5], 1920, 1080), (0, 0, 1920, 1080))
+        x, y, w, h = editor.normalise_region([-50, 1001, 5000, 3], 1920, 1080)
+        self.assertEqual((x, w), (0, 1920))
+        self.assertGreaterEqual(h, 64)
+        self.assertTrue(y + h <= 1080 and y % 2 == 0)
+
+    def test_settings_carry_the_new_fields(self):
+        s = editor.normalise_settings(
+            {"region": [0, 0, 1920, 1000], "framing": "fit", "fit_y": 7, "lyrics_nudge": 99, "fx": 1,
+             "look": {"source": "bogus", "style": "x", "aesthetics": {"a": 1}}},
+            {"width": 1920, "height": 1080, "duration": 5.0})
+        self.assertEqual((s["framing"], s["fit_y"], s["lyrics_nudge"], s["fx"], s["captions"]), ("fit", 1.0, 2.0, True, False))
+        self.assertEqual(s["region"], [0, 0, 1920, 1000])
+        self.assertEqual((s["look"]["source"], s["look"]["style"], s["look"]["aesthetics"]), ("studio", None, {"a": 1}))
+        self.assertEqual(editor.normalise_settings({}, {"width": 100, "height": 80, "duration": 1})["framing"], "fill")
+
+    def test_fit_frame_has_the_whole_cut_area_on_a_blurred_backdrop(self):
+        import cv2
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "rec.mp4"
+            make_recording(src, seconds=2)
+            info = editor.probe(src)
+            s = editor.normalise_settings({"framing": "fit", "region": [0, 0, 1920, 1000]}, info)
+            img = cv2.imdecode(np.frombuffer(editor.frame_image(src, 0.5, s, info), np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(img.shape[:2], (1920, 1080))
+            self.assertLess(img[:20].mean(), img[960 - 100:960 + 100].mean())  # darkened backdrop above the band
+
+    def test_lyrics_are_timed_from_the_in_point(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "t.json"
+            f.write_text(json.dumps([
+                {"text": "early", "start": 1.0, "end": 2.0, "words": [{"text": "early", "start": 1.0, "end": 2.0}]},
+                {"text": "hola", "start": 12.0, "end": 14.0, "words": [{"text": "hola", "start": 12.0, "end": 14.0}]},
+            ]))
+            ass = editor.lyrics_ass(f, {}, 5.0, time_offset=-10.0)
+        self.assertIn("hola", ass)
+        self.assertNotIn("early", ass)  # ended before the clip began
+        self.assertIn("Dialogue: 0,0:00:01.", ass)  # 12 s - 10 s = 2 s, minus the 0.15 s lead-in
+
+
 @unittest.skipIf(TestClient is None, "fastapi not installed")
 class TestEditApi(unittest.TestCase):
     def setUp(self):
@@ -213,6 +272,96 @@ class TestEditApi(unittest.TestCase):
                              json={**self.base, "name": "../../../evil", "settings": {"start": 0, "end": 1}})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(Path(r.json()["output"]).parent.as_posix(), "songs/song/exports/mobile/edits")
+
+    def _wait(self, job_id):
+        import time
+
+        for _ in range(600):
+            job = self.client.get(f"/api/jobs/{job_id}").json()
+            if job["status"] in ("completed", "failed", "cancelled"):
+                return job
+            time.sleep(0.1)
+        self.fail("job did not finish")
+
+    def _with_lyrics(self):
+        from helpers import DEFAULT_LINES
+
+        song = library.Song(self.song.folder)
+        (song.folder / "song - timings.json").write_text(__import__("json").dumps(DEFAULT_LINES))
+        song.data["timings"] = "song - timings.json"
+        song.save()
+
+    def test_frame_with_cut_edges_fit_lyrics_and_fx(self):
+        import cv2
+        import numpy as np
+
+        self._with_lyrics()
+        base = {**self.base, "t": 1}
+        plain = self.client.post("/api/edit-frame", json={**base, "framing": "fit", "region": [0, 0, 1920, 1000]})
+        self.assertEqual(plain.status_code, 200, plain.text)
+        look = {"look": {"source": "studio", "style": {"font_size": 90}, "aesthetics": {}}}
+        lyr = self.client.post("/api/edit-frame", json={**base, "captions": True, "start": 0.8, **look})
+        self.assertEqual(lyr.status_code, 200, lyr.text)
+        fx = self.client.post("/api/edit-frame", json={**base, "fx": True, **look})
+        self.assertEqual(fx.status_code, 200, fx.text)
+        def decode(r):
+            return cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
+
+        self.assertEqual(decode(fx).shape[:2], (1920, 1080))
+        self.assertGreater(np.abs(decode(fx).astype(int) - decode(self.client.post("/api/edit-frame", json=base)).astype(int)).mean(), 1.0)
+        # the match was cached on the clip, the master's position is remembered
+        pos = library.Song(self.song.folder).clip_for_file("footage/take 1.mp4")["song_position"]
+        self.assertEqual(pos["master"], "song.wav")
+
+    def test_lyrics_need_a_master_and_timings(self):
+        add_song(self.root, "bare")
+        from helpers import make_video
+
+        make_video(self.root / "songs" / "bare" / "footage" / "take.mp4", "192x108")
+        r = self.client.post("/api/edit-frame", json={"song": "bare", "path": "footage/take.mp4", "captions": True})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("master", r.json()["detail"])
+        r = self.client.post("/api/edit-frame", json={**self.base, "captions": True})  # master, but no timings
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("timings", r.json()["detail"])
+        r = self.client.post("/api/edit-export", json={"song": "bare", "path": "footage/take.mp4",
+                                                       "settings": {"captions": True}})
+        self.assertEqual(r.status_code, 400)
+
+    def test_export_with_fit_lyrics_and_fx_goes_through_both_stages(self):
+        self._with_lyrics()
+        settings = {"start": 0, "end": 2, "framing": "fit", "region": [0, 0, 1920, 1000], "captions": True, "fx": True,
+                    "audio": "master", "look": {"source": "studio", "style": {}, "aesthetics": {"framerate_decimate": False}}}
+        r = self.client.post("/api/edit-export", json={**self.base, "name": "full", "settings": settings})
+        self.assertEqual(r.status_code, 200, r.text)
+        job = self._wait(r.json()["job_id"])
+        self.assertEqual(job["status"], "completed", job.get("message"))
+        self.assertIn("Lo-Fi effects, lyrics", job["message"])
+        out = self.song.folder / "exports" / "mobile" / "edits" / "full.mp4"
+        got = editor.probe(out)
+        self.assertEqual((got["width"], got["height"], got["has_audio"]), (1080, 1920, True))
+        self.assertAlmostEqual(got["duration"], 2.0, delta=0.3)
+        self.assertEqual(list(out.parent.glob("*.part*")), [])
+
+    def test_preview_job_is_short_and_small(self):
+        self._with_lyrics()
+        settings = {"start": 0, "end": 3, "captions": True, "look": {"style": {}}}
+        r = self.client.post("/api/edit-preview", json={**self.base, "settings": settings, "at": 1, "seconds": 1.5})
+        job = self._wait(r.json()["job_id"])
+        self.assertEqual(job["status"], "completed", job.get("message"))
+        got = editor.probe(self.root / ".content_tools" / "previews" / f"{r.json()['job_id']}.mp4")
+        self.assertEqual((got["width"], got["height"]), (540, 960))
+        self.assertAlmostEqual(got["duration"], 1.5, delta=0.3)
+        self.assertEqual(self.client.get(job["output_url"]).status_code, 200)
+
+    def test_region_is_remembered_for_the_next_recording_of_that_size(self):
+        s = {"start": 0, "end": 1, "region": [0, 0, 1920, 1000]}
+        self.client.put("/api/edit-settings", json={**self.base, "settings": s})
+        d = self.client.get("/api/edit-sources", params={"song": "song"}).json()
+        self.assertEqual(d["edit_defaults"]["regions"]["1920x1080"], [0, 0, 1920, 1000])
+        self.client.put("/api/edit-settings", json={**self.base, "settings": {**s, "region": [0, 0, 1920, 1080]}})
+        d = self.client.get("/api/edit-sources", params={"song": "song"}).json()
+        self.assertEqual(d["edit_defaults"].get("regions", {}), {})
 
     def test_master_sound_needs_a_master(self):
         add_song(self.root, "mute")

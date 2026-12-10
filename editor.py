@@ -7,11 +7,22 @@ and the export so what you see is what you get.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
 
-from lyrics_sync import YOUTUBE_AUDIO_ARGS, find_ffmpeg, video_encode_args
+from lyrics_sync import (
+    FORMATS,
+    YOUTUBE_AUDIO_ARGS,
+    CaptionStyle,
+    build_ass,
+    find_ffmpeg,
+    safe_area_filter,
+    safe_area_style,
+    stage_ass,
+    video_encode_args,
+)
 
 OUT_W, OUT_H = 1080, 1920
 OUT_FPS = 60
@@ -29,24 +40,45 @@ def clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
+def normalise_region(raw, src_w: int, src_h: int) -> tuple[int, int, int, int]:
+    """The part of the source that is kept: ``[x, y, w, h]`` in source pixels, even numbers, at least
+    64 px each way (or the whole side when the source is smaller), always inside the source. Anything
+    unusable means the whole frame."""
+    full = (0, 0, src_w // 2 * 2, src_h // 2 * 2)
+    try:
+        x, y, w, h = (float(v) for v in raw)
+    except (TypeError, ValueError):
+        return full
+    if not all(v == v and abs(v) < 1e9 for v in (x, y, w, h)):
+        return full
+    min_w, min_h = min(64, full[2]), min(64, full[3])
+    w = int(clamp(round(w), min_w, full[2])) // 2 * 2
+    h = int(clamp(round(h), min_h, full[3])) // 2 * 2
+    x = int(clamp(round(x), 0, full[2] - w)) // 2 * 2
+    y = int(clamp(round(y), 0, full[3] - h)) // 2 * 2
+    return x, y, w, h
+
+
 def crop_rect(src_w: int, src_h: int, cx: float = 0.5, cy: float = 0.5, zoom: float = 1.0,
-              out_w: int = OUT_W, out_h: int = OUT_H) -> tuple[int, int, int, int]:
+              out_w: int = OUT_W, out_h: int = OUT_H, region=None) -> tuple[int, int, int, int]:
     """(x, y, w, h) in source pixels of the box that becomes the output frame (even numbers).
 
     The box has the output's aspect ratio, is ``1/zoom`` of the largest one that fits and is kept
-    inside the source however far the centre is dragged.
+    inside the source (or inside ``region``, the part left after cutting the edges) however far the
+    centre (``cx``, ``cy``: 0..1 of the source) is dragged.
     """
     if src_w <= 0 or src_h <= 0:
         raise ValueError("Unknown source size")
+    rx, ry, rw, rh = normalise_region(region, src_w, src_h) if region is not None else (0, 0, src_w, src_h)
     zoom = clamp(float(zoom), 1.0, MAX_ZOOM)
     aspect = out_w / out_h
-    full_h = min(float(src_h), src_w / aspect)
+    full_h = min(float(rh), rw / aspect)
     h = max(2, int(full_h / zoom) // 2 * 2)
-    w = min(src_w // 2 * 2, max(2, round(h * aspect / 2) * 2))
+    w = min(rw // 2 * 2, max(2, round(h * aspect / 2) * 2))
     x = int(round(clamp(cx, 0.0, 1.0) * src_w - w / 2))
     y = int(round(clamp(cy, 0.0, 1.0) * src_h - h / 2))
-    x = int(clamp(x, 0, src_w - w)) // 2 * 2
-    y = int(clamp(y, 0, src_h - h)) // 2 * 2
+    x = int(clamp(x, rx, rx + rw - w)) // 2 * 2
+    y = int(clamp(y, ry, ry + rh - h)) // 2 * 2
     return x, y, w, h
 
 
@@ -59,6 +91,53 @@ def video_filter(rect: tuple[int, int, int, int], fps: int = OUT_FPS,
                  out_w: int = OUT_W, out_h: int = OUT_H) -> str:
     x, y, w, h = rect
     return f"crop={w}:{h}:{x}:{y},scale={out_w}:{out_h}:flags=lanczos,fps={fps},setsar=1,format=yuv420p"
+
+
+def fit_filter(region: tuple[int, int, int, int], fit_y: float = 0.5,
+               out_w: int = OUT_W, out_h: int = OUT_H) -> str:
+    """The whole cut area, scaled to fit the output, over a blurred and darkened copy of itself.
+    ``fit_y`` (0 top .. 1 bottom) places it vertically. Same look as the safe-area backdrop."""
+    x, y, w, h = region
+    return (
+        f"crop={w}:{h}:{x}:{y},split[fitbg][fitfg];"
+        f"[fitbg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
+        "boxblur=40:3,eq=brightness=-0.22:saturation=0.85[fitb];"
+        f"[fitfg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos[fitf];"
+        f"[fitb][fitf]overlay=x=(main_w-overlay_w)/2:y=(main_h-overlay_h)*{clamp(fit_y, 0.0, 1.0):.4f}"
+    )
+
+
+def picture_geometry(s: dict, info: dict, out_w: int = OUT_W, out_h: int = OUT_H) -> dict:
+    """What part of the source ends up in the picture: the 9:16 window (Fill) or the cut area (Fit),
+    and how much it is enlarged to reach the output width (>1 = soft)."""
+    region = tuple(s["region"])
+    if s["framing"] == "fit":
+        scale = min(out_w / region[2], out_h / region[3])
+        return {"rect": region, "upscale": scale, "shrink": scale}
+    rect = crop_rect(info["width"], info["height"], s["cx"], s["cy"], s["zoom"], out_w, out_h, region)
+    return {"rect": rect, "upscale": out_w / rect[2], "shrink": 1.0}
+
+
+def build_filter(s: dict, info: dict, *, ass_file: Path | None = None, safe_area=None,
+                 safe_ref=None, out_w: int = OUT_W, out_h: int = OUT_H, tau: float | None = None,
+                 final: bool = True) -> str:
+    """The whole picture chain: crop/fit -> safe area -> lyrics. One place for the preview frame and
+    the export, so they can't drift apart. ``tau`` shifts the clock for a single-frame preview so the
+    lyrics see the time they will have in the export."""
+    if s["framing"] == "fit":
+        chain = fit_filter(tuple(s["region"]), s["fit_y"], out_w, out_h)
+    else:
+        x, y, w, h = picture_geometry(s, info, out_w, out_h)["rect"]
+        chain = f"crop={w}:{h}:{x}:{y},scale={out_w}:{out_h}:flags=lanczos"
+    if safe_area:
+        chain += "," + safe_area_filter(safe_area, safe_ref or FORMATS["mobile"]["ref"])
+    if ass_file is not None:
+        chain += "," + stage_ass(ass_file)
+    if tau is not None:
+        chain = f"setpts=PTS+{tau:.4f}/TB," + chain
+    if final:
+        chain += f",fps={s['fps']},setsar=1,format=yuv420p"
+    return chain
 
 
 def probe(path: Path, ffmpeg: str | None = None) -> dict:
@@ -130,6 +209,35 @@ def frame_jpeg(src: Path, t: float, rect: tuple[int, int, int, int] | None, ffmp
     if proc.returncode != 0 or not proc.stdout:
         raise RuntimeError("Could not read that frame")
     return proc.stdout
+
+
+def frame_image(src: Path, t: float, s: dict, info: dict, *, ass_file: Path | None = None, safe_area=None,
+                out_w: int = OUT_W, out_h: int = OUT_H, local_t: float = 0.0, ffmpeg: str | None = None,
+                quality: int = 3) -> bytes:
+    """One finished frame (crop or fit, safe area, lyrics) as JPEG: exactly what the export draws at
+    clip time ``local_t`` (the source is read at ``t``)."""
+    ffmpeg = ffmpeg or find_ffmpeg()
+    vf = build_filter(s, info, ass_file=ass_file, safe_area=safe_area, out_w=out_w, out_h=out_h,
+                      tau=local_t if ass_file is not None else None, final=False)
+    proc = subprocess.run(
+        [ffmpeg, "-v", "error", "-ss", f"{max(0.0, t):.3f}", "-i", str(src), "-frames:v", "1", "-vf", vf,
+         "-q:v", str(quality), "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+        capture_output=True,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError("Could not render that frame: " + proc.stderr.decode(errors="replace")[-300:])
+    return proc.stdout
+
+
+def lyrics_ass(timings_file: Path, style: dict | None, length: float, *, time_offset: float,
+               safe_area=None, ref: tuple[int, int] | None = None) -> str:
+    """ASS text for a clip: the song's lyric lines moved by ``time_offset`` so that clip time 0 is the
+    clip's in point. Same builder (and safe-area handling) as the Studio render."""
+    ref = ref or FORMATS["mobile"]["ref"]
+    lines = json.loads(Path(timings_file).read_text(encoding="utf-8"))
+    st = CaptionStyle.from_dict(style or {})
+    st.time_offset = float(time_offset)
+    return build_ass(lines, length, width=ref[0], height=ref[1], style=safe_area_style(st, safe_area, ref))
 
 
 # ---------------------------------------------------------------------------
@@ -205,9 +313,13 @@ def normalise_settings(raw: dict, info: dict) -> dict:
     if end <= start:
         end = duration
     audio = raw.get("audio") if raw.get("audio") in ("recording", "master", "mute") else "recording"
+    look = raw.get("look") if isinstance(raw.get("look"), dict) else {}
     return {
         "start": start,
         "end": end,
+        "region": list(normalise_region(raw.get("region"), int(info.get("width") or 0), int(info.get("height") or 0))),
+        "framing": "fit" if raw.get("framing") == "fit" else "fill",
+        "fit_y": num("fit_y", 0.5, 0.0, 1.0),
         "cx": num("cx", 0.5, 0.0, 1.0),
         "cy": num("cy", 0.5, 0.0, 1.0),
         "zoom": num("zoom", 1.0, 1.0, MAX_ZOOM),
@@ -216,28 +328,44 @@ def normalise_settings(raw: dict, info: dict) -> dict:
         "fade_in": num("fade_in", 0.0, 0.0, 10.0),
         "fade_out": num("fade_out", 0.0, 0.0, 10.0),
         "fps": int(num("fps", OUT_FPS, 24, 60)),
+        "fx": bool(raw.get("fx")),
+        "captions": bool(raw.get("captions")),
+        "safe_area": bool(raw.get("safe_area")),
+        "lyrics_nudge": num("lyrics_nudge", 0.0, -2.0, 2.0),
+        "look": {
+            "source": look.get("source") if look.get("source") in ("studio", "preset", "none") else "studio",
+            "preset": str(look.get("preset") or "")[:120],
+            "style": look.get("style") if isinstance(look.get("style"), dict) else None,
+            "aesthetics": look.get("aesthetics") if isinstance(look.get("aesthetics"), dict) else None,
+        },
     }
 
 
 def export(src: Path, output: Path, settings: dict, info: dict, *, master: Path | None = None,
-           master_position: float | None = None, on_progress=None, cancel_check=None) -> dict:
-    """Trim + crop to 1080x1920 + constant frame rate + chosen sound, written through ``output``.
+           master_position: float | None = None, on_progress=None, cancel_check=None,
+           ass_file: Path | None = None, safe_area=None, fx_config=None,
+           out_w: int = OUT_W, out_h: int = OUT_H, fast: bool = False) -> dict:
+    """Trim + crop (or fit) + safe area + lyrics + constant frame rate + chosen sound, written
+    through ``output`` (the caller moves the scratch file into place).
 
     ``master_position`` is where ``settings['start']`` of the recording sits inside ``master``
-    (see ``find_in_master``). The caller moves the scratch file into place.
+    (see ``find_in_master``). ``ass_file`` holds lyrics timed from the clip's in point. With
+    ``fx_config`` (an ``AestheticConfig``) a second pass runs the Lo-Fi effects over the result; the
+    first pass then writes a near-lossless ``*.s1.part.mp4`` next to ``output`` that is removed again.
     """
     ffmpeg = find_ffmpeg()
     s = normalise_settings(settings, info)
     length = s["end"] - s["start"]
     if length < 0.2:
         raise RuntimeError("The selected range is too short.")
-    rect = crop_rect(info["width"], info["height"], s["cx"], s["cy"], s["zoom"])
+    geo = picture_geometry(s, info, out_w, out_h)
 
     cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{s['start']:.3f}", "-t", f"{length:.3f}", "-i", str(src)]
     use_master = s["audio"] == "master" and master is not None and master_position is not None
     if use_master:
         cmd += ["-ss", f"{max(0.0, master_position):.3f}", "-t", f"{length:.3f}", "-i", str(master)]
-    cmd += ["-map", "0:v:0", "-vf", video_filter(rect, s["fps"])]
+    cmd += ["-map", "0:v:0", "-vf",
+            build_filter(s, info, ass_file=ass_file, safe_area=safe_area, out_w=out_w, out_h=out_h)]
     if s["audio"] == "mute" or (not use_master and not info.get("has_audio")):
         cmd += ["-an"]
     else:
@@ -250,37 +378,65 @@ def export(src: Path, output: Path, settings: dict, info: dict, *, master: Path 
         cmd += ["-map", "1:a:0" if use_master else "0:a:0"]
         if afilters:
             cmd += ["-af", ",".join(afilters)]
-        cmd += [*YOUTUBE_AUDIO_ARGS]
-    cmd += [*video_encode_args("youtube"), "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(output)]
+        cmd += ["-c:a", "aac", "-b:a", "128k"] if fast else [*YOUTUBE_AUDIO_ARGS]
+    stage_one = output.with_name(f"{output.stem}.s1.part.mp4") if fx_config is not None else output
+    if fast:
+        enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"]
+    else:
+        enc = video_encode_args("youtube_intermediate" if fx_config is not None else "youtube")
+    share = 0.3 if fx_config is not None else 1.0  # how much of the progress bar the first pass owns
+    cmd += [*enc, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(stage_one)]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        for line in proc.stdout:  # type: ignore[union-attr]
-            if cancel_check and cancel_check():
+        try:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                if cancel_check and cancel_check():
+                    proc.kill()
+                    raise EditCancelled()
+                if line.startswith("out_time_ms=") and on_progress:
+                    try:
+                        done = int(line.split("=")[1]) / 1e6
+                        on_progress(clamp(done / length, 0.0, 1.0) * share, "Cutting and framing...")
+                    except ValueError:
+                        pass
+            proc.wait()
+        finally:
+            if proc.poll() is None:
                 proc.kill()
-                raise EditCancelled()
-            if line.startswith("out_time_ms=") and on_progress:
-                try:
-                    done = int(line.split("=")[1]) / 1e6
-                    on_progress(clamp(done / length, 0.0, 1.0))
-                except ValueError:
-                    pass
-        proc.wait()
+        err = proc.stderr.read()[-400:] if proc.stderr else ""
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe:
+                pipe.close()
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {err}")
+
+        if fx_config is not None:
+            from video_fx import process_video_lofi
+
+            def fx_progress(pct, msg):
+                if on_progress:
+                    on_progress(share + (1.0 - share) * pct / 100.0, msg)
+
+            process_video_lofi(stage_one, output, audio_source=stage_one, config=fx_config,
+                               on_progress=fx_progress, cancel_check=cancel_check,
+                               encode_profile=None if fast else "youtube")
+    except RuntimeError as e:
+        if cancel_check and cancel_check() and "cancelled" in str(e).lower():
+            raise EditCancelled() from e
+        raise
     finally:
-        if proc.poll() is None:
-            proc.kill()
-    err = proc.stderr.read()[-400:] if proc.stderr else ""
-    for pipe in (proc.stdout, proc.stderr):
-        if pipe:
-            pipe.close()
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {err}")
+        if fx_config is not None:
+            stage_one.unlink(missing_ok=True)
     return {
         "seconds": length,
-        "rect": rect,
-        "upscale": upscale_factor(rect),
+        "rect": geo["rect"],
+        "upscale": geo["upscale"],
         "audio": "master" if use_master else ("mute" if s["audio"] == "mute" else "recording"),
-        "width": OUT_W,
-        "height": OUT_H,
+        "width": out_w,
+        "height": out_h,
         "fps": s["fps"],
+        "framing": s["framing"],
+        "fx": fx_config is not None,
+        "captions": ass_file is not None,
     }

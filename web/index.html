@@ -540,6 +540,24 @@
       </div>
 
       <div class="panel-section">
+        <div class="section-title"><span>Look</span></div>
+        <select id="editLook" class="full-select"><option value="studio">Same as Studio</option></select>
+        <div class="edit-toggles edit-looks">
+          <label><input type="checkbox" id="editFx"> Lo-Fi effects</label>
+          <label><input type="checkbox" id="editCaptions"> Lyrics</label>
+          <label><input type="checkbox" id="editSafeArea"> Keep inside the safe area</label>
+        </div>
+        <div class="control-group" id="editNudgeGroup">
+          <label for="editNudge">Lyrics timing (<span id="editNudgeVal">0.00</span> s)</label>
+          <input type="range" id="editNudge" min="-2" max="2" step="0.05" value="0">
+        </div>
+        <p class="fx-note" id="editLookNote"></p>
+        <div class="stitch-folder-row">
+          <button id="btnEditPreview" class="btn-secondary" type="button">&#9654; Preview 5 s</button>
+        </div>
+      </div>
+
+      <div class="panel-section">
         <div class="section-title"><span>Sound</span></div>
         <label class="switch-label"><input type="radio" name="stitchAudio" value="pieces"> Pieces' own sound (sample-accurate joins, only if exported with <b>No fade</b>)</label>
         <label class="switch-label"><input type="radio" name="stitchAudio" value="master" checked> Song master (recommended: Oto's default fade-out leaves a dip at every join)</label>
@@ -585,20 +603,59 @@
       <div class="video-container snip-stage" id="editStage">
         <div class="edit-video-wrap" id="editVideoWrap">
           <video id="editVideo" controls playsinline preload="metadata"></video>
-          <div id="editCrop" class="edit-crop" title="Drag to move the 9:16 crop"></div>
+          <div id="editRegion" class="edit-region" hidden>
+            <span class="edit-rh" data-h="n"></span><span class="edit-rh" data-h="s"></span>
+            <span class="edit-rh" data-h="w"></span><span class="edit-rh" data-h="e"></span>
+            <span class="edit-rh" data-h="nw"></span><span class="edit-rh" data-h="ne"></span>
+            <span class="edit-rh" data-h="sw"></span><span class="edit-rh" data-h="se"></span>
+          </div>
+          <div id="editCrop" class="edit-crop" title="Drag the picture to move the 9:16 crop"></div>
         </div>
         <div id="editNoVideo" class="placeholder-msg" hidden></div>
       </div>
-      <div class="lines-meta" id="editInfo">Pick a recording on the right.</div>
+      <div class="edit-modebar">
+        <div class="fmt-switch" id="editMode" role="tablist">
+          <button class="fmt-btn active" data-mode="frame" type="button" title="Drag the picture to move the 9:16 window">Frame</button>
+          <button class="fmt-btn" data-mode="cut" type="button" title="Cut off edges such as the taskbar">Cut edges</button>
+        </div>
+        <div class="edit-cutbox" id="editCutBox" hidden>
+          <label>Top <input type="number" id="editCutT" class="text-input" min="0" step="2" value="0"></label>
+          <label>Bottom <input type="number" id="editCutB" class="text-input" min="0" step="2" value="0"></label>
+          <label>Left <input type="number" id="editCutL" class="text-input" min="0" step="2" value="0"></label>
+          <label>Right <input type="number" id="editCutR" class="text-input" min="0" step="2" value="0"></label>
+          <button id="btnCutReset" class="btn-tiny" type="button">Reset</button>
+        </div>
+        <span class="lines-meta" id="editInfo">Pick a recording on the right.</span>
+      </div>
 
-      <div class="lines-card">
-        <div class="lines-card-header"><h3>Trim</h3><span class="lines-meta" id="editLength"></span></div>
-        <div class="edit-trim">
-          <label>In <input type="number" id="editStart" class="text-input" min="0" step="0.05" value="0"></label>
-          <button id="btnSetIn" class="btn-tiny" type="button">In = now</button>
-          <label>Out <input type="number" id="editEnd" class="text-input" min="0" step="0.05" value="0"></label>
-          <button id="btnSetOut" class="btn-tiny" type="button">Out = now</button>
-          <button id="btnPlayRange" class="btn-tiny" type="button">&#9654; Play range</button>
+      <div class="snip-range-card">
+        <div class="snip-strip" id="editStrip" title="Click to seek">
+          <div class="snip-strip-sel" id="editStripSel" title="Drag to move, drag the edges to trim">
+            <span class="snip-handle left" data-edge="start"></span>
+            <span class="snip-handle right" data-edge="end"></span>
+          </div>
+          <div class="snip-strip-head" id="editStripHead"></div>
+        </div>
+        <div class="snip-range-row">
+          <div class="snip-time">
+            <label for="editStart">In</label>
+            <button class="btn-tiny" data-edit="start-">−</button>
+            <input type="text" id="editStart" inputmode="decimal" value="0:00.00" title="m:ss.cc (or plain seconds)">
+            <button class="btn-tiny" data-edit="start+">+</button>
+            <button class="btn-tiny" data-edit="start-now" title="In = playhead">⌖ playhead</button>
+          </div>
+          <div class="snip-time">
+            <label for="editEnd">Out</label>
+            <button class="btn-tiny" data-edit="end-">−</button>
+            <input type="text" id="editEnd" inputmode="decimal" value="0:00.00" title="m:ss.cc (or plain seconds)">
+            <button class="btn-tiny" data-edit="end+">+</button>
+            <button class="btn-tiny" data-edit="end-now" title="Out = playhead">⌖ playhead</button>
+          </div>
+        </div>
+        <div class="snip-range-row">
+          <button id="btnPlayRange" class="btn-secondary">▶ Play selection</button>
+          <label class="switch-label"><input type="checkbox" id="editLoop" checked> Loop</label>
+          <span class="lines-meta" id="editLength"></span>
         </div>
       </div>
     </section>
@@ -622,11 +679,19 @@
         </div>
         <div class="edit-toggles">
           <label><input type="checkbox" id="editReels"> Reels overlay</label>
-          <label><input type="checkbox" id="editSafe" checked> Safe box</label>
+          <label><input type="checkbox" id="editSafe" checked> Safe box guide</label>
         </div>
-        <div class="control-group">
+        <div class="edit-radios edit-framing">
+          <label><input type="radio" name="editFraming" value="fill" checked> Fill: a 9:16 window you move and zoom</label>
+          <label><input type="radio" name="editFraming" value="fit"> Fit: the whole picture on a blurred copy of itself</label>
+        </div>
+        <div class="control-group" id="editZoomGroup">
           <label for="editZoom">Zoom (<span id="editZoomVal">1.0</span>x)</label>
           <input type="range" id="editZoom" min="1" max="4" step="0.05" value="1">
+        </div>
+        <div class="control-group" id="editFitYGroup" hidden>
+          <label for="editFitY">Height of the picture (<span id="editFitYVal">50</span>%)</label>
+          <input type="range" id="editFitY" min="0" max="1" step="0.01" value="0.5">
         </div>
         <div class="stitch-folder-row">
           <button id="btnEditCenter" class="btn-secondary" type="button">Centre</button>
@@ -653,7 +718,7 @@
       </div>
 
       <div class="panel-section action-section">
-        <label class="fx-note" for="editName">File name (saved in <span id="editOutDir">sm_content/edits</span>)</label>
+        <label class="fx-note" for="editName">File name (saved in <span id="editOutDir"></span>)</label>
         <input type="text" id="editName" class="text-input" spellcheck="false">
         <div class="action-buttons-column">
           <button id="btnEditExport" class="btn-primary">&#127916; Export 1080x1920</button>
@@ -686,6 +751,7 @@
 
 
   <script src="/static/app.js"></script>
+  <script src="/static/rangestrip.js"></script>
   <script src="/static/snippets.js"></script>
   <script src="/static/stitch.js"></script>
   <script src="/static/edit.js"></script>
