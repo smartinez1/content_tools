@@ -801,6 +801,7 @@ async function selectSong(songName) {
 // A video decides the format, the look and what the Studio loads; every tab follows it (ct:video).
 async function selectVideo(id, { announce = false } = {}) {
   await flushLookSave();
+  hideStageFx(); // the old video's frame has another shape: never show it stretched over the new one
   currentVideo = id || null;
   fillVideoSelect();
   const v = selectedVideo();
@@ -1059,6 +1060,9 @@ setInterval(() => { if (currentVideo && !lookLoading && lookSignature() !== look
 // The stage (video, caption overlay, effects frame) is one element that lives in the Studio or in the
 // Look tab, whichever is showing, so there is a single copy of the overlay maths.
 function placeStage(tab) {
+  const pos = document.getElementById("positionSection");
+  const posSlot = document.getElementById(tab === "look" ? "lookPositionSlot" : "studioPositionSlot");
+  if (pos && posSlot && pos.parentElement !== posSlot) posSlot.append(pos);
   const block = document.getElementById("stageBlock");
   const slot = document.getElementById(tab === "look" ? "lookStageSlot" : "studioStageSlot");
   if (block && slot && block.parentElement !== slot) slot.append(block);

@@ -87,6 +87,8 @@
         <button id="btnOpenLook" class="btn-secondary" type="button">Edit the look</button>
       </div>
 
+      <div id="studioPositionSlot"></div>
+
       <!-- Subtitle timing stays with the lyrics -->
             <div class="panel-section lyric-only">
         <div class="section-title">Subtitle Timing</div>
@@ -232,9 +234,10 @@
         </div>
       </div>
 
-      <!-- Position & Margins -->
-      <div class="panel-section">
-        <div class="section-title">Position & Alignment</div>
+      <div id="lookPositionSlot">
+      <!-- Position & Margins: shown in the Studio and the Look tab (moved by placeStage) -->
+      <div class="panel-section" id="positionSection">
+        <div class="section-title">Lyrics position (this video)</div>
         <div class="position-editor">
           <!-- 3x3 numpad grid buttons -->
           <div class="alignment-grid">
@@ -266,6 +269,7 @@
       </div>
 
       <!-- Global timing offset -->
+      </div>
       <div class="panel-section">
         <div class="section-title">Motion & Karaoke</div>
         <div class="grid-2">
