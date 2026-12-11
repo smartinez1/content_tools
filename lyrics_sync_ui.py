@@ -1725,7 +1725,10 @@ def edit_beats(song: str, path: str):
     owner = song_or_404(song)
     src = _edit_source(owner, path)
     try:
-        return audio_analysis.beat_grid(src, data_dir() / "beats")
+        # a tempo the user corrected by hand wins over what the recording's sound suggests
+        a = owner.analysis or {}
+        hint = a["bpm"] if (a.get("override") or {}).get("bpm") else None
+        return audio_analysis.beat_grid(src, data_dir() / "beats", hint)
     except Exception as e:  # no audio track, ffmpeg or librosa trouble
         raise HTTPException(status_code=422, detail=f"Could not find the beat: {e}")
 

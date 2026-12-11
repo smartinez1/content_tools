@@ -49,6 +49,8 @@
   let stripCtl = null;
   let beats = []; // the recording's beat times (seconds), steady grid from /api/edit-beats
   let beatSeq = 0;
+  let beatsFromHint = false;
+  let beatsStale = false; // the song's tempo was edited while this tab was not showing
 
   const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
   const fullRegion = () => (cur ? [0, 0, cur.width - (cur.width % 2), cur.height - (cur.height % 2)] : [0, 0, 0, 0]);
@@ -220,7 +222,7 @@
   }
   function showBeatInfo(state) {
     const p = beatPeriod();
-    els.beatInfo.textContent = state || (p ? `${(60 / p).toFixed(1)} BPM · ${beats.length} beats` : "no clear beat");
+    els.beatInfo.textContent = state || (p ? `${(60 / p).toFixed(1)} BPM${beatsFromHint ? " (the tempo you set)" : ""} · ${beats.length} beats` : "no clear beat");
     els.beatLock.disabled = !p && !state;
   }
   async function loadBeats() {
@@ -236,6 +238,7 @@
       const g = await r.json();
       if (seq !== beatSeq || cur !== target) return;
       beats = g.beats || [];
+      beatsFromHint = !!g.from_hint;
     } catch (e) {
       if (seq !== beatSeq) return;
       beats = [];
@@ -291,7 +294,6 @@
     const name = song();
     if (!name || !data?.master) return;
     els.songMeta.textContent = "analysing the song...";
-    document.addEventListener("ct:analysis", () => { if (window.ctActiveTab === "edit") loadSongMeta(); }, { once: true });
     try {
       const r = await fetch(`/api/library/songs/${encodeURIComponent(name)}/analysis`);
       if (!r.ok) throw new Error();
@@ -794,8 +796,13 @@
     }).catch(() => {});
   }
 
+  // a tempo set by hand in the Songs tab changes the beat grid
+  document.addEventListener("ct:analysis", () => {
+    if (window.ctActiveTab === "edit") { loadBeats(); loadSongMeta(); } else beatsStale = true;
+  });
   document.addEventListener("ct:tab", (e) => {
     if (e.detail !== "edit") { els.video.pause(); return; }
+    if (beatsStale && started && cur) { beatsStale = false; loadBeats(); loadSongMeta(); }
     if (!started || loadedFor !== song()) { started = true; load(); }
     else if (typeof selectedVideo === "function" && selectedVideo()?.kind === "edit") document.dispatchEvent(new CustomEvent("ct:video"));
   });

@@ -83,27 +83,33 @@ def analyse_track(path: Path) -> dict:
     return out
 
 
-def fit_grid(y: np.ndarray, beats: np.ndarray) -> dict:
+def fit_grid(y: np.ndarray, beats: np.ndarray, bpm_hint: float | None = None) -> dict:
     """A steady beat grid across the whole sound.
 
     The tracked beats give the rough tempo; the exact tempo and the phase are then the pair whose
     grid lands on the strongest onsets (kicks, snares). That survives the tracker skipping a beat or
     sitting on the off-beat, which a straight fit through its beats does not. Tempo is assumed
     steady, as it is for anything made in a DAW.
+
+    ``bpm_hint`` (a tempo the user set by hand) replaces the tracker's rough tempo: the grid is built
+    at that tempo (searching only a couple of percent either side) even when the tracker disagrees.
     """
     import librosa
 
     beats = np.asarray(beats, dtype=float)
     duration = len(y) / SR
-    if len(beats) < MIN_BEATS or duration < 5:
+    if duration < 5 or (not bpm_hint and len(beats) < MIN_BEATS):
         return {"bpm": None, "beats": [], "regular": False}
     hop = 128
     env = librosa.onset.onset_strength(y=y, sr=SR, hop_length=hop)
     env = env / (env.max() or 1.0)
     fps = SR / hop
-    rough = float(np.median(np.diff(beats)))
+    if bpm_hint:
+        rough, spread = 60.0 / float(bpm_hint), np.linspace(0.98, 1.02, 41)
+    else:
+        rough, spread = float(np.median(np.diff(beats))), np.linspace(0.96, 1.04, 81)
     best = None
-    for period in rough * np.linspace(0.96, 1.04, 81):
+    for period in rough * spread:
         n = int(duration / period)
         k = np.arange(n)
         for phase in np.linspace(0.0, period, 48, endpoint=False):
@@ -121,14 +127,15 @@ def fit_grid(y: np.ndarray, beats: np.ndarray) -> dict:
     return {"bpm": round(60.0 / period, 2), "beats": [round(float(t), 3) for t in grid], "regular": True}
 
 
-def beat_grid(path: Path, cache_dir: Path | None = None) -> dict:
-    """``{"bpm", "beats": [seconds...], "regular", "duration"}`` for a recording (cached on disk)."""
+def beat_grid(path: Path, cache_dir: Path | None = None, bpm_hint: float | None = None) -> dict:
+    """``{"bpm", "beats": [seconds...], "regular", "duration"}`` for a recording (cached on disk).
+    ``bpm_hint``: a tempo set by hand, which the grid then follows instead of the detected one."""
     import librosa
 
     stat = path.stat()
     cache = None
     if cache_dir is not None:
-        digest = hashlib.sha1(f"{path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode()).hexdigest()[:16]
+        digest = hashlib.sha1(f"{path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}|{bpm_hint or ''}".encode()).hexdigest()[:16]
         cache = cache_dir / f"{digest}.json"
         if cache.is_file():
             try:
@@ -140,7 +147,8 @@ def beat_grid(path: Path, cache_dir: Path | None = None) -> dict:
     result = {"bpm": None, "beats": [], "regular": False, "duration": round(duration, 2)}
     if duration >= 5:
         _tempo, frames = librosa.beat.beat_track(y=y, sr=SR)
-        result.update(fit_grid(y, librosa.frames_to_time(frames, sr=SR)))
+        result.update(fit_grid(y, librosa.frames_to_time(frames, sr=SR), bpm_hint))
+        result["from_hint"] = bool(bpm_hint and result["bpm"])
     if cache is not None:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(result), encoding="utf-8")

@@ -53,6 +53,18 @@ class TestBeatGrid(unittest.TestCase):
             self.assertLess(min(abs(((first - 0.3) + 0.25) % 0.5 - 0.25), 1), 0.03)
             self.assertEqual(audio_analysis.beat_grid(wav, Path(tmp) / "cache"), g)  # served from the cache
 
+    def test_a_tempo_set_by_hand_wins_over_the_detected_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = click_track(Path(tmp) / "c.wav", bpm=120, offset=0.3)
+            cache = Path(tmp) / "cache"
+            half = audio_analysis.beat_grid(wav, cache, bpm_hint=60)  # one grid line per two clicks
+            self.assertTrue(half["from_hint"])
+            self.assertAlmostEqual(half["bpm"], 60, delta=1)
+            self.assertAlmostEqual(float(np.median(np.diff(half["beats"]))), 1.0, delta=0.02)
+            # the hint is part of the cache key
+            self.assertAlmostEqual(audio_analysis.beat_grid(wav, cache)["bpm"], 120, delta=2)
+            self.assertAlmostEqual(audio_analysis.beat_grid(wav, cache, bpm_hint=120)["bpm"], 120, delta=1.5)
+
     def test_analyse_track(self):
         with tempfile.TemporaryDirectory() as tmp:
             a = audio_analysis.analyse_track(click_track(Path(tmp) / "c.wav", bpm=100, seconds=20))
@@ -106,6 +118,23 @@ class TestApi(unittest.TestCase):
         self.assertAlmostEqual(r.json()["bpm"], 110, delta=2)
         detail = self.client.get("/api/library/songs/song").json()
         self.assertEqual(detail["analysis"]["bpm"], r.json()["bpm"])
+
+    def test_edit_beats_follow_a_tempo_set_by_hand(self):
+        from helpers import make_video
+
+        click_track(self.song.master, bpm=120, seconds=12)
+        rec = self.song.footage_dir / "take.mp4"
+        make_video(rec, "108x192", seconds=8)
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-i", str(rec), "-i", str(click_track(Path(self.tmp.name) / "k.wav", 120, 8)),
+                        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", str(rec.with_name("t2.mp4"))], check=True)
+        rec.with_name("t2.mp4").replace(rec)
+        params = {"song": "song", "path": "footage/take.mp4"}
+        self.assertAlmostEqual(self.client.get("/api/edit-beats", params=params).json()["bpm"], 120, delta=2)
+        self.client.get("/api/library/songs/song/analysis")  # analyse, then correct by hand
+        self.client.put("/api/library/songs/song/analysis", json={"bpm": 60})
+        g = self.client.get("/api/edit-beats", params=params).json()
+        self.assertAlmostEqual(g["bpm"], 60, delta=1)
+        self.assertTrue(g["from_hint"])
 
     def test_analysis_needs_a_master(self):
         add_song(self.root, "bare", lyrics="[Verse]\nhola\n")
