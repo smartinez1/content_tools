@@ -2,6 +2,7 @@
 """Local FastAPI web UI for lyrics synchronization, subtitle styling, and video rendering."""
 
 import argparse
+import hashlib
 import io
 import json
 import math
@@ -238,6 +239,30 @@ def _find_source(song_name: str | None, fmt: str = DEFAULT_FORMAT, video: str | 
     return song.video_source(v)
 
 
+def _framed_path(song: library.Song, v: dict) -> Path | None:
+    """Where the framed copy of an edit video lives: the recording trimmed, cropped (or fitted) to
+    1080x1920 with no effects or lyrics, so the Studio and Look stage can treat it like any 9:16 video.
+    The name carries a hash of the settings that shape the picture, so a changed crop gets a new copy."""
+    src = song.video_source(v)
+    if src is None:
+        return None
+    edit = v.get("edit") or {}
+    shaping = {k: edit.get(k) for k in ("start", "end", "cx", "cy", "zoom", "region", "framing", "fit_y")}
+    st = src.stat()
+    key = hashlib.sha1(json.dumps([shaping, st.st_size, int(st.st_mtime)], sort_keys=True).encode()).hexdigest()[:10]
+    return data_dir() / "proxies" / song.id / f"{v['id']}-{key}.mp4"
+
+
+def _source_of(song: library.Song, v: dict | None) -> Path | None:
+    """The file the stage plays for a video: its source, or (edit videos) the framed copy once made."""
+    if v is None:
+        return None
+    if v.get("kind") == "edit":
+        p = _framed_path(song, v)
+        return p if p and p.is_file() else None
+    return song.video_source(v)
+
+
 def _lyric_vctx(song_name, video, fmt_value, what: str):
     """Like ``_vctx`` for endpoints that need a lyric video's source (an edit video is framed in the Edit tab)."""
     song, v, fmt = _vctx(song_name, video, fmt_value)
@@ -413,7 +438,7 @@ def put_timings(song_name: str, payload: dict = Body(...)):
 @app.get("/api/video/source/{song_name}")
 def stream_source_video(song_name: str, request: Request, format: str | None = None, video: str | None = None):
     song, v, _ = _vctx(song_name, video, format)
-    video = song.video_source(v)
+    video = _source_of(song, v)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
     return range_streaming_response(request, video)
@@ -448,8 +473,8 @@ _FX_FRAME_SLOTS = threading.BoundedSemaphore(2)
 @app.post("/api/fx-frame")
 def fx_frame(payload: dict = Body(...)):
     """Render one source frame with the Lo-Fi stack applied (JPEG) for fast knob tuning."""
-    song, vid, fmt = _lyric_vctx(payload.get("song_name"), payload.get("video"), payload.get("format"), "Effect frames")
-    video = song.video_source(vid)
+    song, vid, fmt = _vctx(payload.get("song_name"), payload.get("video"), payload.get("format"))
+    video = _source_of(song, vid)
     if not video:
         raise HTTPException(status_code=404, detail="Source video not found")
     try:
@@ -484,8 +509,8 @@ def fx_frame(payload: dict = Body(...)):
 def fx_clip(payload: dict = Body(...)):
     """A short, low-resolution animation (WebP, or GIF as a fallback) of the Lo-Fi stack so audio-reactive effects are visible."""
     song_name = payload.get("song_name")
-    song, vid, fmt = _lyric_vctx(song_name, payload.get("video"), payload.get("format"), "Effect clips")
-    video = song.video_source(vid)
+    song, vid, fmt = _vctx(song_name, payload.get("video"), payload.get("format"))
+    video = _source_of(song, vid)
     if not video:
         raise HTTPException(
             status_code=404,
@@ -2062,6 +2087,84 @@ def stream_edit_output(song: str, name: str, request: Request):
     if target.suffix.lower() != ".mp4" or not target.is_file() or ".part." in target.name:
         raise HTTPException(status_code=404, detail="Export not found")
     return range_streaming_response(request, target)
+
+
+def _lyric_clip_offset(owner: library.Song, src: Path, s: dict) -> dict:
+    """What the stage needs to lay the song's lyrics on an edit video's framed copy: the offset (lyric
+    times + offset = clip time) from the master match, or why that isn't possible."""
+    if owner.master is None:
+        return {"offset": None, "note": "The song has no master audio, so the lyrics can't be placed on this clip."}
+    if owner.timings is None:
+        return {"offset": None, "note": "The song has no lyric timings yet."}
+    try:
+        entry = _edit_position(owner, src, s["start"])
+    except RuntimeError as e:
+        return {"offset": None, "note": str(e)}
+    if not entry or entry["confidence"] < editor.MIN_CONFIDENCE:
+        return {"offset": None, "note": "No clear match with the master at the in point, so the lyrics can't be placed."}
+    offset = (owner.time_offset(DEFAULT_FORMAT, owner.data.get("timings_ref")) + _master_lag(owner)
+              - entry["position"] + s["lyrics_nudge"])
+    return {"offset": round(offset, 3), "note": ""}
+
+
+@app.post("/api/video-prepare")
+def prepare_video(payload: dict = Body(...)):
+    """Make an edit video playable on the Studio / Look stage: its framed copy (a job, cached by the
+    crop settings) and the lyric offset for clip time. Lyric videos are ready as they are."""
+    song, v, _ = _vctx(payload.get("song"), payload.get("video"))
+    if v is None:
+        raise HTTPException(status_code=404, detail="No such video.")
+    if v.get("kind") != "edit":
+        return {"ready": song.video_source(v) is not None, "kind": "lyric", "key": None, "offset": None}
+    src = song.video_source(v)
+    if src is None:
+        raise HTTPException(status_code=404, detail="The recording of this edit video is missing.")
+    info = editor.probe(src)
+    s = editor.normalise_settings(_merged_edit_settings(song, src, None), info)
+    out = _framed_path(song, v)
+    lyric = _lyric_clip_offset(song, src, s)
+    base = {"kind": "edit", "key": out.stem, "offset": lyric["offset"], "offset_note": lyric["note"],
+            "length": round(s["end"] - s["start"], 2)}
+    if out.is_file():
+        return {**base, "ready": True}
+    job = Job("video-prepare", v["id"])
+    with jobs_lock:
+        jobs[job.id] = job
+
+    def run():
+        job.status = "running"
+        job.message = "Framing the clip for the stage..."
+        scratch = out.with_name(f"{out.stem}.part.mp4")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            for old in out.parent.glob(f"{v['id']}-*.mp4"):  # a changed crop leaves old copies behind
+                if ".part." not in old.name:
+                    old.unlink(missing_ok=True)
+            plain = {**s, "captions": False, "fx": False, "safe_area": False, "audio": "recording", "fps": 30,
+                     "fade_in": 0.0, "fade_out": 0.0}
+
+            def progress(fraction, message="Framing"):
+                job.progress = round(fraction * 100, 1)
+                job.message = f"{message} {job.progress:.0f}%"
+
+            editor.export(src, scratch, plain, info, on_progress=progress, cancel_check=lambda: job.cancel_requested,
+                          fast=True)
+            os.replace(scratch, out)
+            job.status = "completed"
+            job.progress = 100.0
+            job.message = "Ready."
+        except editor.EditCancelled:
+            job.status = "cancelled"
+            job.message = "Stopped."
+        except Exception as e:
+            job.status = "failed"
+            job.error = _http_detail(e)
+            job.message = f"Error: {job.error}"
+        finally:
+            scratch.unlink(missing_ok=True)
+
+    executor.submit(run)
+    return {**base, "ready": False, "job_id": job.id}
 
 
 # ---------------------------------------------------------------------------

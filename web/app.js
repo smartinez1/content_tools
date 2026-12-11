@@ -295,6 +295,7 @@ function setTimeOffset(value, { persist = true } = {}) {
 
 async function restoreSongOffset(song) {
   setTimeOffset(0, { persist: false });
+  if (selectedVideo()?.kind === "edit") return; // its offset comes from the master match (loadStudioSong)
   let saved = 0;
   try {
     const res = await fetch(`/api/song-settings/${encodeURIComponent(song)}?${fmtQuery()}`);
@@ -321,7 +322,7 @@ async function restoreSongOffset(song) {
 
 const detectedKey = (song) => `ct.offsetDetected:${song}:${currentVideo || FORMAT.id}`;
 // the video the lyric timings were measured on needs no offset detection
-const isReferenceVideo = () => !!selectedVideo()?.reference || !selectedVideo();
+const isReferenceVideo = () => !!selectedVideo()?.reference || !selectedVideo() || selectedVideo().kind === "edit";
 function detectedBefore(song) {
   try { return localStorage.getItem(detectedKey(song)) === "1"; } catch (_) { return false; }
 }
@@ -822,6 +823,10 @@ async function selectVideo(id, { announce = false } = {}) {
 // Stitch, a file copied in by hand), so the Studio checks the library whenever it is opened instead
 // of waiting for a format switch.
 let libraryDirty = false;
+// the Edit tab changed the crop of the selected edit video: the stage needs a fresh framed copy
+document.addEventListener("ct:edit-saved", () => {
+  if (selectedVideo()?.kind === "edit") studioStale = currentSong;
+});
 document.addEventListener("ct:library", () => { libraryDirty = true; });
 
 async function librarySignature() {
@@ -853,6 +858,30 @@ document.addEventListener("ct:tab", async (e) => {
   if (e.detail === "look") lookTabShown();
 });
 
+// Make the framed copy of an edit video (a server job, cached by the crop settings) and wait for it.
+async function prepareEditVideo(v) {
+  const post = async () => {
+    const res = await fetch("/api/video-prepare", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ song: currentSong, video: v.id }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+    return d;
+  };
+  const prep = await post();
+  if (prep.ready) return prep;
+  for (let i = 0; i < 600; i++) {
+    await new Promise((r) => setTimeout(r, 700));
+    if (v.id !== currentVideo) return prep;
+    const job = await (await fetch(`/api/jobs/${prep.job_id}`)).json();
+    songStatusBadge.textContent = job.message || "Framing the clip...";
+    if (job.status === "completed") return prep;
+    if (job.status === "failed" || job.status === "cancelled") throw new Error(job.message || "Could not frame the clip.");
+  }
+  throw new Error("Framing the clip took too long.");
+}
+
 async function loadStudioSong(songName) {
   restoreSongOffset(songName); // async; applies the saved offset when it arrives
   setSaveStatus("");
@@ -860,21 +889,41 @@ async function loadStudioSong(songName) {
   songStatusBadge.className = "status-badge";
 
   const v = selectedVideo();
-  if (!v || !v.source || v.kind === "edit") {
+  if (!v || !v.source) {
     mainVideo.removeAttribute("src");
     mainVideo.load();
     hideStageFx();
     timings = [];
     lineCount.textContent = "0 lines";
-    const edit = v && v.kind === "edit";
-    songStatusBadge.textContent = edit ? "Edit video" : !v ? "No video" : "No source video";
+    songStatusBadge.textContent = !v ? "No video" : "No source video";
     songStatusBadge.className = "status-badge warning";
-    linesList.innerHTML = edit
-      ? '<div class="placeholder-msg">This is an edit video (a trimmed recording). Cut and export it in the Edit tab; its look is in the Look tab.</div>'
-      : '<div class="placeholder-msg">This video has no source file yet. Add one in the Songs tab (New video, or set a footage file as its source).</div>';
+    linesList.innerHTML = '<div class="placeholder-msg">This video has no source file yet. Add one in the Songs tab (New video, or set a footage file as its source).</div>';
     return;
   }
-  mainVideo.src = `/api/video/source/${encodeURIComponent(songName)}?${fmtQuery()}`;
+  let extra = "";
+  if (v.kind === "edit") {
+    // an edit video is a recording: the stage plays its framed copy (trim + crop, no effects/lyrics)
+    // and the song's lyric lines are laid on it by the offset the master match gives
+    songStatusBadge.textContent = "Framing the clip...";
+    let prep;
+    framingEdit = true;
+    try {
+      prep = await prepareEditVideo(v);
+      framingEdit = false;
+    } catch (e) {
+      framingEdit = false;
+      songStatusBadge.textContent = "Could not frame the clip";
+      songStatusBadge.className = "status-badge warning";
+      linesList.innerHTML = `<div class="placeholder-msg">${e.message}</div>`;
+      return;
+    }
+    if (v.id !== currentVideo) return; // the user moved on while it was made
+    extra = `&k=${encodeURIComponent(prep.key)}`;
+    setTimeOffset(prep.offset ?? 0, { persist: false });
+    scheduleFxFrame();
+    songStatusBadge.title = prep.offset === null ? prep.offset_note : "";
+  }
+  mainVideo.src = `/api/video/source/${encodeURIComponent(songName)}?${fmtQuery()}${extra}`;
   mainVideo.load();
 
   try {
@@ -1014,17 +1063,13 @@ function placeStage(tab) {
   const slot = document.getElementById(tab === "look" ? "lookStageSlot" : "studioStageSlot");
   if (block && slot && block.parentElement !== slot) slot.append(block);
   const v = selectedVideo();
-  const isEdit = !!(v && v.kind === "edit");
-  if (block) block.hidden = isEdit; // an edit video has no lyric-video source to show here
-  document.getElementById("lookEditStage").hidden = !(tab === "look" && isEdit);
-  document.body.classList.toggle("is-edit-video", isEdit);
+  document.body.classList.toggle("is-edit-video", !!(v && v.kind === "edit")); // hides render / align / timing
   updateOverlay();
 }
 
 async function lookTabShown() {
   if (!lookLoading && lookSignature() === lookSig) await loadVideoLook(); // pick up toggles made in other tabs
   fillLookCopy();
-  if (selectedVideo()?.kind === "edit") lookEditSetup();
 }
 
 function fillLookCopy() {
@@ -1036,68 +1081,9 @@ function fillLookCopy() {
   }));
 }
 
-// ---- an edit video has no lyric-video source to lay the overlay on: show the exact finished frame ----
-let lookEditInfo = null;
-let lookEditTimer = null;
-let lookEditSeq = 0;
-
-async function lookEditSetup() {
-  const v = selectedVideo();
-  const msg = document.getElementById("lookEditMsg");
-  if (!v) return;
-  try {
-    const d = await (await fetch(`/api/edit-sources?song=${encodeURIComponent(currentSong)}`)).json();
-    lookEditInfo = d.sources.find((x) => x.video === v.id) || null;
-  } catch (_) { lookEditInfo = null; }
-  if (!lookEditInfo) { msg.textContent = "The source of this edit video is missing."; msg.hidden = false; return; }
-  const st = lookEditInfo.settings || {};
-  const slider = document.getElementById("lookEditSlider");
-  slider.min = st.start ?? 0;
-  slider.max = st.end ?? lookEditInfo.duration;
-  if (!(Number(slider.value) >= Number(slider.min) && Number(slider.value) <= Number(slider.max))) slider.value = slider.min;
-  lookEditShotSoon();
-}
-
-function lookEditShotSoon() { clearTimeout(lookEditTimer); lookEditTimer = setTimeout(lookEditShot, 450); }
-
-async function lookEditShot() {
-  if (!lookEditInfo || window.ctActiveTab !== "look") return;
-  const mine = ++lookEditSeq;
-  const img = document.getElementById("lookEditFrame");
-  const msg = document.getElementById("lookEditMsg");
-  const slider = document.getElementById("lookEditSlider");
-  document.getElementById("lookEditTime").textContent = formatTime(Number(slider.value));
-  msg.textContent = "Rendering the preview...";
-  msg.hidden = false;
-  const { time_offset: _ignored, ...style } = styleState;
-  try {
-    const res = await fetch("/api/edit-frame", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        song: currentSong, path: lookEditInfo.path, t: Number(slider.value),
-        fx: !!aestheticState.enabled, captions: lookCaptionsEl.checked, safe_area: !!safeState.enabled,
-        look: { style, aesthetics: aestheticState },
-      }),
-    });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
-    const blob = await res.blob();
-    if (mine !== lookEditSeq) return;
-    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
-    img.src = URL.createObjectURL(blob);
-    img.hidden = false;
-    msg.hidden = true;
-  } catch (e) {
-    if (mine !== lookEditSeq) return;
-    msg.textContent = `Preview failed: ${e.message}`;
-    msg.hidden = false;
-  }
-}
-
 function setupLookTab() {
   document.getElementById("btnOpenLook").addEventListener("click", () => document.querySelector('.tab-btn[data-tab="look"]').click());
   videoSelect.addEventListener("change", () => selectVideo(videoSelect.value || null));
-  lookCaptionsEl.addEventListener("change", () => { if (selectedVideo()?.kind === "edit") lookEditShotSoon(); });
-  document.getElementById("lookEditSlider").addEventListener("input", lookEditShotSoon);
   document.getElementById("btnLookCopy").addEventListener("click", async () => {
     const [sid, vid] = (document.getElementById("lookCopyFrom").value || "").split("|");
     if (!sid) return;
@@ -1106,12 +1092,9 @@ function setupLookTab() {
     applyVideoLook((await res.json()).look);
     lookSig = ""; // differs from the saved look: saved by the next poll
     lookSaveStatus.textContent = "Copied: saving...";
-    if (selectedVideo()?.kind === "edit") lookEditShotSoon();
   });
-  // any look change refreshes an edit video's preview (the poll below saves it)
-  setInterval(() => { if (window.ctActiveTab === "look" && selectedVideo()?.kind === "edit" && !lookLoading && lookSignature() !== lookEditSig) { lookEditSig = lookSignature(); lookEditShotSoon(); } }, 500);
 }
-let lookEditSig = "";
+
 
 // ---------------------------------------------------------------------------
 // FX knobs: controls are generated from /api/aesthetics
@@ -1119,6 +1102,7 @@ let lookEditSig = "";
 const fxFieldEls = {}; // field name -> { input, valueEl }
 const fxToggleEls = {}; // toggle field name -> checkbox
 let fxFrameTimer = null;
+let framingEdit = false; // an edit video's framed copy is being made: there is nothing to render yet
 let fxFrameReq = 0;
 let fxFrameUrl = null;
 let fxFrameAbort = null;
@@ -1233,7 +1217,7 @@ function applyAesthetics(fx) {
 }
 
 function scheduleFxFrame() {
-  if (!currentSong || selectedVideo()?.kind === "edit") return;
+  if (!currentSong || framingEdit) return;
   // With the safe area on the stage must always show the shrunk picture (the caption overlay is
   // placed on it), even when FX auto-refresh is off.
   if (!fxAutoRefresh.checked && !safeState.enabled) return;

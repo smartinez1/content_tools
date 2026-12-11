@@ -972,11 +972,8 @@ body {
 .studio-only[hidden] { display: none !important; }
 #editZoomGroup[hidden], #editFitYGroup[hidden], #editNudgeGroup[hidden], .edit-cutbox[hidden] { display: none !important; }
 #formatSwitch[hidden] { display: none !important; }
-#lookEditStage[hidden], #stageBlock[hidden] { display: none !important; }
 .look-layout .control-panel { overflow-y: auto; }
-.edit-look-stage { display: flex; justify-content: center; align-items: center; min-height: 320px; padding: 8px; position: relative; }
-.edit-look-stage img { max-height: 60vh; max-width: 100%; border-radius: 6px; }
-.edit-look-stage .placeholder-msg { position: absolute; }
-.edit-look-stage .placeholder-msg[hidden], .edit-look-stage img[hidden] { display: none; }
 #videoSelect { max-width: 220px; }
 body.is-edit-video .lyric-only, body.is-edit-video #btnRealign { display: none !important; }
+/* the stage moves between the Studio and the Look layout: its holders behave like the stage column */
+#studioStageSlot, #lookStageSlot, #stageBlock { display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; min-height: 0; }

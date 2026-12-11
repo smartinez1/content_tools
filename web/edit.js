@@ -209,6 +209,7 @@
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ song: song(), path: cur.path, settings: cur.settings }),
       }).then((r) => r.json()).then((d) => {
+        document.dispatchEvent(new CustomEvent("ct:edit-saved"));
         // the first save turns the recording into a video of the song: select it in the header
         if (d && d.video && cur && !cur.video) {
           cur.video = d.video;
