@@ -11,19 +11,24 @@
     uploads: $("songsUploads"), player: $("songsPlayer"),
     secMaster: $("songsSecMaster"), master: $("songsMaster"),
     secLyrics: $("songsSecLyrics"), lyrics: $("songsLyrics"), btnLyrics: $("btnSongsSaveLyrics"), lyricsNote: $("songsLyricsNote"),
+    secVideos: $("songsSecVideos"), videos: $("songsVideos"),
+    nvFormat: $("nvFormat"), nvKind: $("nvKind"), nvTag: $("nvTag"), nvSource: $("nvSource"), nvLook: $("nvLook"),
+    btnNewVideo: $("btnNewVideo"), nvNote: $("nvNote"),
     secFootage: $("songsSecFootage"), footage: $("songsFootage"),
     secOto: $("songsSecOto"), oto: $("songsOto"),
     secExports: $("songsSecExports"), exports: $("songsExports"),
     secDanger: $("songsSecDanger"), btnTrash: $("btnSongsTrash"),
   };
   const FORMAT_LABEL = { mobile: "Mobile", youtube: "YouTube" };
+  let presetNames = [];
   let lib = null; // /api/library
   let detail = null; // /api/library/songs/<id>
   let started = false;
 
   // tell the Studio (and the picker's "no video" labels) that files were added, replaced or assigned
-  const libraryChanged = () => document.dispatchEvent(new CustomEvent("ct:library"));
+  const libraryChanged = () => window.reloadSongs?.(); // re-reads the header's song / video pickers
   const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
+  window.currentVideoId = () => (typeof currentVideo !== "undefined" ? currentVideo : null);
   const q = encodeURIComponent;
 
   function el(tag, props = {}, ...kids) {
@@ -83,9 +88,9 @@
             chip("master", s.master),
             chip("lyrics", s.lyrics),
             chip("timings", s.timings),
-            chip("mobile", s.compose.mobile),
-            chip("YouTube", s.compose.youtube),
-            chip(`${s.lyric_videos.mobile || s.lyric_videos.youtube ? "rendered" : "not rendered"}`, s.lyric_videos.mobile || s.lyric_videos.youtube),
+            ...(s.videos.length
+              ? s.videos.map((v) => chip(`${v.tag} · ${v.format}${v.rendered ? " ✓" : ""}`, !!v.source))
+              : [chip("no videos", false)]),
             ...(s.snippets ? [chip(`${s.snippets} snippet(s)`)] : []),
             ...(s.edits ? [chip(`${s.edits} edit(s)`)] : []),
             ...(s.oto_pieces ? [chip(`${s.oto_pieces} Oto piece(s)`)] : []),
@@ -160,7 +165,7 @@
     } catch (e) {
       return alert(e.message);
     }
-    libraryChanged();
+    await libraryChanged();
     await loadLibrary();
   }
 
@@ -185,7 +190,7 @@
     const has = !!detail;
     els.empty.hidden = has;
     els.detail.hidden = !has;
-    [els.secMaster, els.secLyrics, els.secFootage, els.secExports, els.secDanger].forEach((n) => { n.hidden = !has; });
+    [els.secMaster, els.secLyrics, els.secVideos, els.secFootage, els.secExports, els.secDanger].forEach((n) => { n.hidden = !has; });
     els.secOto.hidden = !has;
     els.title.textContent = has ? detail.name : "Song";
     if (!has) {
@@ -206,21 +211,20 @@
     // lyrics
     if (document.activeElement !== els.lyrics) els.lyrics.value = detail.lyrics_text || "";
 
+    // videos
+    renderVideos();
+
     // footage
     els.footage.replaceChildren(
       ...(detail.footage.length ? detail.footage : [null]).map((f) => {
         if (!f) return el("div", { className: "placeholder-msg", textContent: "No footage yet." });
-        const used = FORMAT_LABEL[(f.role || "").split(":")[1]];
+        const owner = (f.role || "").startsWith("video:") ? detail.videos.find((v) => v.id === f.role.slice(6)) : null;
         const meta = [f.width ? `${f.width}×${f.height}` : "", f.fps ? `${+f.fps.toFixed(2)} fps` : "", f.duration ? fmtDur(f.duration) : "", `${f.size_mb} MB`,
-          used ? `${used} version` : f.role === "clip" ? "clip" : "not listed"].filter(Boolean).join(" · ");
+          owner ? `source of ${owner.tag} · ${owner.format}` : f.role === "clip" ? "clip" : "not used by a video"].filter(Boolean).join(" · ");
         const buttons = [btn("▶", "Play", () => play(mediaUrl(f.path)))];
-        for (const fmt of Object.keys(FORMAT_LABEL)) {
-          if (detail.compose[fmt] !== f.path) {
-            buttons.push(btn(`as ${FORMAT_LABEL[fmt]}`, `Use as the song's ${FORMAT_LABEL[fmt]} version`, () => setCompose(fmt, f.path)));
-          }
-        }
+        buttons.push(btn("Use as…", "Make this the source of a video (or start a new one)", (e) => chooseVideo(e.currentTarget, f)));
         if (f.role === "untracked") buttons.push(btn("+ clip", "Remember it as a clip", () => addClip(f.path)));
-        if (f.role === "clip" || f.role === "untracked") buttons.push(btn("Edit", "Open in the Edit tab", () => openEdit(f.path)));
+        buttons.push(btn("Edit", "Open in the Edit tab", () => openEdit(f.path)));
         if (f.role === "clip") buttons.push(btn("→ inbox", "Unlink: move it back to the inbox", () => unlink(f.clip.id)));
         buttons.push(btn("🗑", "Move to the trash", () => trash(f.path)));
         return row(f.name, meta, ...buttons);
@@ -250,16 +254,93 @@
     els.exports.replaceChildren(...(rows.length ? rows : [el("div", { className: "placeholder-msg", textContent: "Nothing exported yet." })]));
   }
 
+  function renderVideos() {
+    const rows = detail.videos.map((v) => {
+      const bits = [`${FORMAT_LABEL[v.format] || v.format}`, v.kind === "edit" ? "edit of a recording" : "lyric video",
+        v.source ? v.source.replace(/^footage\//, "") : "no source yet", v.has_look ? `look: ${v.look.preset || "custom"}` : "default look",
+        v.export ? `exported (${v.export.size_mb} MB)` : "not exported"];
+      const buttons = [btn("Select", "Work on this video in every tab", () => selectVideo(v.id))];
+      if (v.export) buttons.push(btn("▶", "Play the export", () => play(mediaUrl(v.export.path))));
+      buttons.push(btn("Tag…", "Rename the tag (only before it has an export)", () => renameTag(v)));
+      buttons.push(btn("✕", "Forget this video (its files stay)", () => removeVideo(v)));
+      const r = row(`${v.label}${v.id === window.currentVideoId?.() ? "  ◀ selected" : ""}`, bits.join(" · "), ...buttons);
+      if (!v.source_ok) r.classList.add("missing");
+      return r;
+    });
+    els.videos.replaceChildren(...(rows.length ? rows : [el("div", { className: "placeholder-msg", textContent: "No videos yet: create one below from a footage file." })]));
+    // the form: sources are this song's footage, looks can start from a preset or another video
+    const keep = els.nvSource.value;
+    els.nvSource.replaceChildren(new Option("Source: none yet", ""),
+      ...detail.footage.map((f) => new Option(f.name, f.path)));
+    if ([...els.nvSource.options].some((o) => o.value === keep)) els.nvSource.value = keep;
+    const keepLook = els.nvLook.value;
+    els.nvLook.replaceChildren(new Option("Start from the format's default look", "default"),
+      ...detail.videos.map((v) => new Option(`Copy the look of ${v.tag} · ${v.format}`, `video:${v.id}`)),
+      ...presetNames.map((n) => new Option(`Preset: ${n}`, `preset:${n}`)));
+    if ([...els.nvLook.options].some((o) => o.value === keepLook)) els.nvLook.value = keepLook;
+  }
+
+  const selectVideo = (id) => window.reloadSongs?.(detail.name, id);
+  const videoApi = (path = "", opts = {}) => api(`/api/library/songs/${q(detail.id)}/videos${path}`, opts);
+
+  async function newVideo() {
+    els.nvNote.textContent = "";
+    const source = els.nvSource.value;
+    const kind = els.nvKind.value;
+    const tag = els.nvTag.value.trim() || (kind === "edit" && source ? source.split("/").pop().replace(/\.[^.]+$/, "") : "main");
+    try {
+      const d = await videoApi("", { method: "POST", body: { format: els.nvFormat.value, kind, tag, source: source || null, look_from: els.nvLook.value } });
+      els.nvTag.value = "";
+      els.nvNote.textContent = `Created ${d.video.label}.`;
+      await window.reloadSongs?.(detail.name, d.video.id);
+      await loadLibrary();
+    } catch (e) {
+      els.nvNote.textContent = e.message;
+    }
+  }
+
+  const renameTag = (v) => {
+    const tag = prompt(`New tag for ${v.label}`, v.tag);
+    if (!tag || tag === v.tag) return;
+    mutate(() => videoApi(`/${q(v.id)}`, { method: "PATCH", body: { tag } }));
+  };
+  const removeVideo = (v) => {
+    if (!confirm(`Forget the video "${v.label}"? Its files stay on disk.`)) return;
+    mutate(() => videoApi(`/${q(v.id)}`, { method: "DELETE" }));
+  };
+
+  // "Use as…" on a footage row: pick which video this file becomes the source of
+  function chooseVideo(anchor, f) {
+    const sel = el("select", { className: "full-select" });
+    sel.append(new Option("Use as the source of...", ""));
+    detail.videos.forEach((v) => sel.append(new Option(`${v.tag} · ${v.format}${v.kind === "edit" ? " (edit)" : ""}`, v.id)));
+    sel.append(new Option("+ a new Mobile video", "+mobile"), new Option("+ a new YouTube video", "+youtube"));
+    sel.addEventListener("change", () => {
+      const v = sel.value;
+      if (!v) return;
+      if (v.startsWith("+")) {
+        const fmt = v.slice(1);
+        const suggested = f.name.replace(/\.[^.]+$/, "").replace(new RegExp(`^${detail.name}\\s*-?\\s*`, "i"), "") || "main";
+        const tag = prompt(`Tag for the new ${FORMAT_LABEL[fmt]} video`, suggested.length < 30 ? suggested : "main");
+        if (!tag) return;
+        mutate(() => videoApi("", { method: "POST", body: { format: fmt, tag, source: f.path, look_from: "default" } }));
+      } else {
+        mutate(() => videoApi(`/${q(v)}`, { method: "PATCH", body: { source: f.path } }));
+      }
+    });
+    anchor.replaceWith(sel);
+    sel.focus();
+  }
+
   async function mutate(fn) {
     try {
       await fn();
     } catch (e) {
       alert(e.message);
     }
-    libraryChanged();
+    await libraryChanged();
     await loadLibrary();
   }
-  const setCompose = (fmt, path) => mutate(() => api(`/api/library/songs/${q(detail.id)}/compose`, { method: "PUT", body: { format: fmt, path } }));
   const addClip = (path) => mutate(() => api(`/api/library/songs/${q(detail.id)}/clips`, { method: "POST", body: { file: path, kind: "recording" } }));
   const unlink = (clipId) => mutate(() => api(`/api/library/songs/${q(detail.id)}/clips/${clipId}`, { method: "DELETE" }));
   const trash = (path) => {
@@ -301,7 +382,7 @@
       if (isAudio && detail.master && !confirm("This song already has a master. Replace it? (the old one goes to the trash)")) continue;
       await upload(f, isAudio ? "master" : els.dropRole.value, isAudio && !!detail.master);
     }
-    libraryChanged();
+    await libraryChanged();
     await loadLibrary();
     setTimeout(() => els.uploads.replaceChildren(), 4000);
   }
@@ -323,6 +404,8 @@
 
   function setup() {
     els.btnCreate.addEventListener("click", create);
+    els.btnNewVideo.addEventListener("click", newVideo);
+    fetch("/api/presets").then((r) => r.json()).then((p) => { presetNames = Object.keys(p); }).catch(() => {});
     els.newName.addEventListener("keydown", (e) => { if (e.key === "Enter") create(); });
     els.btnPick.addEventListener("click", () => els.file.click());
     els.file.addEventListener("change", () => { uploadAll([...els.file.files]); els.file.value = ""; });
@@ -354,7 +437,7 @@
       if (e.detail === "songs") { started = true; loadLibrary(); } else els.player.pause();
     });
     document.addEventListener("ct:song", () => { if (window.ctActiveTab === "songs") loadLibrary(); });
-    document.addEventListener("ct:format", () => { if (started && window.ctActiveTab === "songs") loadLibrary(); });
+    document.addEventListener("ct:video", () => { if (started && window.ctActiveTab === "songs" && detail) renderVideos(); });
   }
 
   // snippets.js restores the last tab before this file's listener exists

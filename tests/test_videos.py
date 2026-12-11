@@ -198,6 +198,35 @@ class TestVideoApi(unittest.TestCase):
         rows = self.client.get("/api/snippet-sources", params={"all": "true"}).json()["songs"]
         self.assertEqual([(r["video"], r["format"]) for r in rows], [("mobile-b", "mobile")])
 
+    def test_edit_videos_are_framed_in_the_edit_tab_not_rendered_like_lyric_videos(self):
+        make_video(self.song.footage_dir / "rec.mp4", "192x108")
+        r = self.client.put("/api/edit-settings", json={"song": "song", "path": "footage/rec.mp4",
+                                                         "settings": {"start": 0, "end": 1, "fx": True, "captions": False}})
+        self.assertEqual(r.json()["video"], "mobile-rec")
+        look = self.client.get(f"{self.base}/videos/mobile-rec/look").json()["look"]
+        self.assertTrue(look["aesthetics"]["enabled"])  # the toggle lives in the video's look
+        self.assertFalse(look["captions"])
+        for url, body in (("/api/fx-frame", {"time_sec": 0.2}), ("/api/fx-clip", {"time_sec": 0.2}),
+                          ("/api/preview", {}), ("/api/render", {}), ("/api/align", {})):
+            r = self.client.post(url, json={"song_name": "song", "video": "mobile-rec", **body})
+            self.assertEqual(r.status_code, 400, (url, r.text))
+            self.assertIn("edit video", r.json()["detail"])
+        # a look saved in the Look tab is what the Edit tab's frame uses without being told
+        self.client.put(f"{self.base}/videos/mobile-rec/look", json={"style": {"font_size": 33}})
+        rows = self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"]
+        row = next(r for r in rows if r["name"] == "rec.mp4")
+        self.assertEqual(row["settings"]["look"]["style"]["font_size"], 33)
+        self.assertEqual(row["output_name"], "song - rec")
+
+    def test_the_detected_reference_is_the_aligned_video(self):
+        main = self.client.get(f"{self.base}/videos").json()["videos"]
+        summary = {v["id"]: v for v in self.client.get("/api/library").json()["songs"][0]["videos"]}
+        self.assertTrue(summary["mobile-main"]["reference"])
+        self.assertFalse(summary["youtube-main"]["reference"])
+        self.assertEqual(len(main), 2)
+        r = self.client.post("/api/song-settings/song/detect-offset", json={"video": "mobile-main"})
+        self.assertEqual(r.status_code, 400)  # this is the video the lyrics were timed on
+
 
 if __name__ == "__main__":
     unittest.main()

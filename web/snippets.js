@@ -39,9 +39,18 @@
   };
   const NUDGE = 0.1;
   // the studio's output format (Mobile / YouTube); FORMAT lives in app.js
-  const curFormat = () => (typeof FORMAT !== "undefined" ? FORMAT.id : "mobile");
+  // sources are rendered videos (one row per video of every song); the key says which one is picked
+  const keyOf = (s) => `${s.name}\u0001${s.video || ""}`;
+  const labelOf = (s) => `${s.name} · ${s.tag} · ${s.format}`;
+  const curFormat = () => currentSource()?.format || (typeof FORMAT !== "undefined" ? FORMAT.id : "mobile");
+  // what every request says about the picked source
+  const target = () => {
+    const s = currentSource();
+    return s ? { song_name: s.name, video: s.video || undefined, format: s.format } : { song_name: "" };
+  };
+  const mediaQuery = (s) => (s.video ? `video=${encodeURIComponent(s.video)}` : `format=${s.format}`);
   const TAB_KEY = "ct.activeTab";
-  const settingsKey = (song) => `ct.snippet.${song}`;
+  const settingsKey = (key) => `ct.snippet.${key}`;
 
   let sources = [];
   let defaults = null;
@@ -63,9 +72,6 @@
     // tabs added later (edit.js, ...) declare their layout with data-tab-layout="<tab>"
     document.querySelectorAll("[data-tab-layout]").forEach((n) => { n.hidden = n.dataset.tabLayout !== name; });
     document.querySelectorAll(".studio-only").forEach((n) => { n.hidden = name !== "studio"; });
-    // the Mobile / YouTube switch only matters where a tab works on one format's video
-    const fmtSwitch = document.getElementById("formatSwitch");
-    if (fmtSwitch) fmtSwitch.hidden = !["studio", "snippets"].includes(name);
     window.ctActiveTab = name;
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     try { localStorage.setItem(TAB_KEY, name); } catch (_) { /* ignore */ }
@@ -84,7 +90,7 @@
 
   // ---------------- state <-> controls ----------------
   const duration = () => (Number.isFinite(els.video.duration) ? els.video.duration : currentSource()?.duration || 0);
-  const currentSource = () => sources.find((s) => s.name === els.song.value);
+  const currentSource = () => sources.find((s) => keyOf(s) === els.song.value);
   const num = (el) => Number(el.value);
   const { fmt, parseTime } = RangeStrip;
   const tval = (el) => {
@@ -172,7 +178,7 @@
   async function init() {
     loaded = true;
     try {
-      const res = await fetch(`/api/snippet-sources?format=${curFormat()}`);
+      const res = await fetch("/api/snippet-sources?all=true");
       const data = await res.json();
       sources = data.songs || [];
       defaults = data.defaults;
@@ -180,17 +186,16 @@
       els.song.innerHTML = "";
       if (!sources.length) {
         els.song.innerHTML = '<option value="">No rendered videos yet</option>';
-        els.songNote.textContent = 'Render a song in the Studio tab first: snippets are cut from "<song> - lyrics.mp4".';
+        els.songNote.textContent = "Render a lyric video in the Studio (or export an edit) first: snippets are cut from a video's export.";
       }
       sources.forEach((s) => {
         const opt = document.createElement("option");
-        opt.value = s.name;
-        opt.textContent = s.name;
+        opt.value = keyOf(s);
+        opt.textContent = labelOf(s);
         els.song.appendChild(opt);
       });
       if (!data.logo) els.songNote.textContent += " Logo file not found: the end card will only show the text.";
-      const wanted = typeof currentSong !== "undefined" ? currentSong : null;
-      if (sources.length) selectSong((sources.find((x) => x.name === wanted) || sources[0]).name);
+      if (sources.length) selectSong(matchHeader() || sources[0]);
       else applyConfig({});
     } catch (err) {
       els.song.innerHTML = `<option value="">Failed to load: ${err.message}</option>`;
@@ -198,20 +203,26 @@
     loadList();
   }
 
-  function selectSong(name) {
-    els.song.value = name;
+  // the header's song + video decide which row is picked
+  function matchHeader() {
+    const song = typeof currentSong !== "undefined" ? currentSong : null;
+    const vid = typeof currentVideo !== "undefined" ? currentVideo : null;
+    return sources.find((x) => x.name === song && x.video === vid) || sources.find((x) => x.name === song) || null;
+  }
+
+  function selectSong(src) {
+    els.song.value = keyOf(src);
     hideFrame();
-    els.video.src = `/api/video/snippet-source/${encodeURIComponent(name)}?format=${curFormat()}`;
+    els.video.src = `/api/video/snippet-source/${encodeURIComponent(src.name)}?${mediaQuery(src)}`;
     els.video.load();
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(settingsKey(name)) || "{}"); } catch (_) { saved = {}; }
-    const src = sources.find((x) => x.name === name);
+    try { saved = JSON.parse(localStorage.getItem(settingsKey(keyOf(src))) || "{}"); } catch (_) { saved = {}; }
     applyConfig(src?.release_text ? { release_text: src.release_text, ...saved } : saved);
   }
 
   async function loadList() {
     try {
-      const res = await fetch(`/api/snippets?format=${curFormat()}`);
+      const res = await fetch("/api/snippets?all=true");
       const items = (await res.json()).snippets || [];
       els.list.innerHTML = items.length ? "" : '<div class="placeholder-msg">None yet.</div>';
       items.forEach((it) => {
@@ -253,7 +264,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          song_name: els.song.value, config: cfg, format: curFormat(),
+          ...target(), config: cfg,
           time_sec: cfg.end - cfg.start + cfg.card_duration * 0.6,
         }),
       });
@@ -281,7 +292,7 @@
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ song_name: els.song.value, config: config(), format: curFormat() }),
+        body: JSON.stringify({ ...target(), config: config() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -331,7 +342,7 @@
   function setup() {
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
-    els.song.addEventListener("change", () => selectSong(els.song.value));
+    els.song.addEventListener("change", () => { const s = currentSource(); if (s) selectSong(s); });
     els.video.addEventListener("loadedmetadata", refresh);
     els.video.addEventListener("timeupdate", refresh);
     els.video.addEventListener("play", hideFrame);
@@ -395,11 +406,13 @@
     showTab(initial);
   }
 
-  // switching the studio's format re-reads the sources / exports of that format's folder
-  document.addEventListener("ct:format", () => { if (loaded) init(); });
-  // the header's song picker drives this tab too
-  document.addEventListener("ct:song", (e) => {
-    if (loaded && e.detail && sources.some((x) => x.name === e.detail)) selectSong(e.detail);
+  // the header's song / video pickers drive this tab too
+  document.addEventListener("ct:video", () => {
+    if (!loaded) return;
+    const hit = matchHeader();
+    if (hit && keyOf(hit) !== els.song.value) selectSong(hit);
   });
+  // a new export (render, edit) appears in the list when the tab is opened again
+  ["ct:library", "ct:exports"].forEach((ev) => document.addEventListener(ev, () => { loaded = false; }));
   document.addEventListener("DOMContentLoaded", setup);
 })();

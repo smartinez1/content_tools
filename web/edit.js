@@ -18,7 +18,7 @@
     fitY: $("editFitY"), fitYVal: $("editFitYVal"), fitYGroup: $("editFitYGroup"),
     btnCenter: $("btnEditCenter"), btnShot: $("btnEditShot"), cropNote: $("editCropNote"),
     shotNote: $("editShotNote"), btnJump: $("btnJumpLyric"),
-    look: $("editLook"), fx: $("editFx"), captions: $("editCaptions"), safeArea: $("editSafeArea"),
+    btnLook: $("btnEditLook"), lookSummary: $("editLookSummary"), fx: $("editFx"), captions: $("editCaptions"), safeArea: $("editSafeArea"),
     nudge: $("editNudge"), nudgeVal: $("editNudgeVal"), nudgeGroup: $("editNudgeGroup"), lookNote: $("editLookNote"),
     btnPreview: $("btnEditPreview"),
     btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
@@ -40,7 +40,6 @@
   let st = { cx: 0.5, cy: 0.5, region: null };
   let mode = "frame"; // "frame" (move the 9:16 window) | "cut" (cut the edges)
   let safeBox = { top: 270, bottom: 450, sides: 60 };
-  let presets = {};
   let started = false;
   let jobTimer = null, jobId = null;
   let shotTimer = null, saveTimer = null, shotSeq = 0;
@@ -123,47 +122,13 @@
     els.overlay.innerHTML = `<svg viewBox="0 0 ${OUT_W} ${OUT_H}" preserveAspectRatio="none">${inner}</svg>`;
   }
 
-  // ---------------- the Studio look ----------------
-  function studioStyle() {
-    let look = {};
-    if (typeof styleState !== "undefined" && (typeof FORMAT === "undefined" || FORMAT.id === "mobile")) look = styleState;
-    else {
-      try { look = (JSON.parse(localStorage.getItem("ct.styleByFormat") || "{}") || {}).mobile || {}; } catch (_) { look = {}; }
-    }
-    const { time_offset: _ignored, ...rest } = look;
-    return { ...rest };
-  }
-  const studioAesthetics = () => (typeof aestheticState !== "undefined" ? { ...aestheticState } : {});
-
-  function lookPayload() {
-    const v = els.look.value || "studio";
-    let style = studioStyle();
-    let aesthetics = studioAesthetics();
-    const name = v.startsWith("preset:") ? v.slice(7) : "";
-    const p = name ? presets[name] : null;
-    if (p) {
-      if (p.style) style = { ...style, ...p.style };
-      if (p.aesthetics) aesthetics = { ...aesthetics, ...p.aesthetics };
-    }
-    return { source: p ? "preset" : "studio", preset: p ? name : "", style, aesthetics };
-  }
-
-  async function loadPresets() {
-    try {
-      presets = await (await fetch("/api/presets")).json();
-    } catch (_) { presets = {}; }
-    const keep = els.look.value;
-    const entries = Object.entries(presets);
-    els.look.replaceChildren(new Option("Same as Studio (the sliders you have open there)", "studio"));
-    for (const [label, pick] of [["Built-in", (p) => p.builtin], ["My presets", (p) => !p.builtin]]) {
-      const group = entries.filter(([, p]) => pick(p));
-      if (!group.length) continue;
-      const og = document.createElement("optgroup");
-      og.label = label;
-      og.append(...group.map(([name]) => new Option(name, `preset:${name}`)));
-      els.look.append(og);
-    }
-    if ([...els.look.options].some((o) => o.value === keep)) els.look.value = keep;
+  // ---------------- the look ----------------
+  // The caption style and effects belong to the selected video and are edited in the Look tab (the
+  // server reads them from song.json); this tab only switches them on or off and places the lyrics.
+  function describeLook() {
+    const v = typeof selectedVideo === "function" ? selectedVideo() : null;
+    return v ? `Look of "${v.tag}" (${v.format}). Change the caption style and effects in the Look tab.`
+      : "The caption style and effects of this video are set in the Look tab.";
   }
 
   function syncLookControls() {
@@ -187,7 +152,6 @@
       fade_in: Number(els.fadeIn.value) || 0, fade_out: Number(els.fadeOut.value) || 0,
       fx: els.fx.checked, captions: els.captions.checked, safe_area: els.safeArea.checked,
       lyrics_nudge: Number(els.nudge.value) || 0,
-      look: lookPayload(),
     };
   }
 
@@ -244,6 +208,12 @@
       fetch("/api/edit-settings", {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ song: song(), path: cur.path, settings: cur.settings }),
+      }).then((r) => r.json()).then((d) => {
+        // the first save turns the recording into a video of the song: select it in the header
+        if (d && d.video && cur && !cur.video) {
+          cur.video = d.video;
+          window.reloadSongs?.(song(), d.video);
+        }
       }).catch(() => {});
     }, 500);
   }
@@ -339,11 +309,10 @@
     els.captions.checked = !!sv.captions;
     els.safeArea.checked = !!sv.safe_area;
     els.nudge.value = sv.lyrics_nudge ?? 0;
-    const wantLook = sv.look?.source === "preset" && sv.look.preset ? `preset:${sv.look.preset}` : "studio";
-    els.look.value = [...els.look.options].some((o) => o.value === wantLook) ? wantLook : "studio";
+    els.lookSummary.textContent = describeLook();
     const radio = document.querySelector(`input[name="editAudio"][value="${sv.audio || "recording"}"]`);
     if (radio) radio.checked = true;
-    els.name.value = `${src.name.replace(/\.[^.]+$/, "")} - edit`;
+    els.name.value = src.output_name || `${src.name.replace(/\.[^.]+$/, "")} - edit`;
     els.info.textContent = `${src.width}x${src.height} @ ${src.fps} fps, ${src.duration.toFixed(1)} s, ${src.size_mb} MB` +
       (src.has_audio ? "" : ", no sound");
     if (src.playable) {
@@ -359,6 +328,7 @@
     syncLookControls();
     drawCrop();
     updateLength();
+    if (src.video) window.pickVideo?.(src.video); // the header's video follows the recording
   }
 
   // ---------------- interactions ----------------
@@ -564,6 +534,7 @@
     if (!cur) return;
     if (audioMode() === "master" && !data?.master) { els.jobCard.style.display = ""; els.jobMessage.textContent = "This song has no master audio: use the recording's sound."; return; }
     runJob("/api/edit-export", { song: song(), path: cur.path, name: els.name.value, settings: settings() }, "Exporting...", (job) => {
+      document.dispatchEvent(new CustomEvent("ct:exports")); // the export can now be a snippet source
       els.jobMessage.textContent = "";
       els.jobMessage.append(`${job.message} `);
       const a = document.createElement("a");
@@ -613,7 +584,8 @@
     els.nudge.addEventListener("input", drawCrop);
     els.nudge.addEventListener("change", changed);
     document.querySelectorAll('input[name="editFraming"]').forEach((r) => r.addEventListener("change", changed));
-    [els.look, els.fx, els.captions, els.safeArea].forEach((c) => c.addEventListener("change", changed));
+    [els.fx, els.captions, els.safeArea].forEach((c) => c.addEventListener("change", changed));
+    els.btnLook.addEventListener("click", () => document.querySelector('.tab-btn[data-tab="look"]').click());
     els.btnCenter.addEventListener("click", () => { st.cx = 0.5; st.cy = 0.5; changed(); });
     els.btnShot.addEventListener("click", shot);
     els.btnJump.addEventListener("click", () => { if (jumpTo !== null) els.video.currentTime = jumpTo; });
@@ -643,15 +615,22 @@
       safeBox = { top: d.default.top, bottom: d.default.bottom, sides: d.default.sides };
       drawOverlay();
     }).catch(() => {});
-    loadPresets();
   }
 
   document.addEventListener("ct:tab", (e) => {
     if (e.detail !== "edit") { els.video.pause(); return; }
-    loadPresets();
     if (!started || loadedFor !== song()) { started = true; load(); }
+    else if (typeof selectedVideo === "function" && selectedVideo()?.kind === "edit") document.dispatchEvent(new CustomEvent("ct:video"));
   });
-  document.addEventListener("ct:song", () => { if (window.ctActiveTab === "edit") load(); });
+  document.addEventListener("ct:song", () => { if (window.ctActiveTab === "edit" && loadedFor !== song()) load(); });
+  // choosing an edit video in the header shows its recording here
+  document.addEventListener("ct:video", () => {
+    if (window.ctActiveTab !== "edit" || !data || typeof selectedVideo !== "function") return;
+    const v = selectedVideo();
+    if (!v || v.kind !== "edit" || !v.path || els.source.value === v.path) return;
+    const src = data.sources.find((x) => x.path === v.path);
+    if (src) { els.source.value = src.path; select(src); }
+  });
   // snippets.js restores the last tab before this file's listener exists
   document.addEventListener("DOMContentLoaded", () => {
     let last = "";
