@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audio_analysis
+import brand
 import editor
 import library
 from lyrics_sync import (
@@ -58,6 +59,7 @@ from snippets import (
     TRANSITION_LABELS,
     TRANSITIONS,
     SnippetConfig,
+    build_end_card,
     render_snippet,
     render_snippet_frame,
     sync_to_beats,
@@ -1636,7 +1638,7 @@ def _edit_candidates(song: library.Song) -> list[Path]:
 
 
 EDIT_KEYS = ("start", "end", "cx", "cy", "zoom", "region", "framing", "fit_y", "audio", "fade_in", "fade_out",
-             "lyrics_nudge", "beat_lock", "beat_grid")
+             "lyrics_nudge", "beat_lock", "beat_grid", "brand_logo_in", "brand_logo_out", "brand_tag")
 
 
 def _edit_video(owner: library.Song, src: Path, create: bool = False) -> dict | None:
@@ -1731,21 +1733,158 @@ def edit_beats(song: str, path: str):
 _analysis_lock = threading.Lock()
 
 
+def _song_analysis(owner: library.Song, refresh: bool = False) -> dict | None:
+    """Tempo / key / length / loudness of the master: computed once, kept in song.json (``None``
+    when the song has no master). Caches from before the loudness was measured are completed."""
+    if not owner.master:
+        return None
+    with _analysis_lock:
+        cached = None if refresh else owner.analysis
+        if cached is None or "lufs" not in cached:
+            try:
+                cached = audio_analysis.analyse_track(owner.master)
+            except Exception as e:
+                raise HTTPException(status_code=422, detail=f"Could not analyse the master: {e}")
+            cached["lufs"] = brand.measure_lufs(owner.master)
+            owner.set_analysis(cached)
+    return cached
+
+
 @app.get("/api/library/songs/{song_id}/analysis")
 def song_analysis(song_id: str, refresh: bool = False):
     """Tempo, key and length of the song's master. Computed on first request, then kept in song.json."""
     owner = song_or_404(song_id)
     if not owner.master:
         raise HTTPException(status_code=404, detail="This song has no master yet.")
-    with _analysis_lock:
-        cached = None if refresh else owner.analysis
-        if cached is None:
-            try:
-                cached = audio_analysis.analyse_track(owner.master)
-            except Exception as e:
-                raise HTTPException(status_code=422, detail=f"Could not analyse the master: {e}")
-            owner.set_analysis(cached)
-    return cached
+    return _song_analysis(owner, refresh)
+
+
+# ---- producer tag + logo (one tag for every song) ----
+
+def brand_dir() -> Path:
+    d = data_dir() / "brand"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _brand_file() -> Path:
+    return brand_dir() / "brand.json"
+
+
+def _brand_state() -> dict:
+    """``{"tag": Path | None, "name": str | None, "settings": {...}}`` from the project's brand folder."""
+    try:
+        raw = json.loads(_brand_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    name = raw.get("tag") if isinstance(raw, dict) else None
+    tag = brand_dir() / name if name and "/" not in name and "\\" not in name else None
+    if tag is not None and not tag.is_file():
+        tag = None
+    return {"tag": tag, "name": tag.name if tag else None,
+            "settings": brand.clean_settings(raw.get("settings") if isinstance(raw, dict) else None)}
+
+
+def _save_brand(tag_name: str | None, settings: dict) -> None:
+    _write_json_atomic(_brand_file(), {"tag": tag_name, "settings": settings})
+
+
+def _brand_for_song(owner: library.Song | None) -> dict:
+    """What the tag does for this song: the key it moves to and the loudness it aims for."""
+    st = _brand_state()
+    a = _song_analysis(owner) if owner is not None and owner.master else None
+    key = (a or {}).get("key")
+    return {"state": st, "key": key, "lufs": (a or {}).get("lufs"), "shift": brand.semitones(key, st["settings"]),
+            "target": brand.target_note(key)}
+
+
+@app.get("/api/brand")
+def get_brand(song: str | None = None):
+    owner = song_or_404(song) if song else None
+    plan = _brand_for_song(owner)
+    st = plan["state"]
+    logo = _logo()
+    return {
+        "logo": logo.name if logo else None,
+        "tag": {**brand.tag_info(st["tag"]), "url": "/api/brand/tag-audio"} if st["tag"] else None,
+        "settings": st["settings"],
+        "notes": list(brand.NOTES),
+        "song": {"key": plan["key"], "target": plan["target"], "shift": plan["shift"], "lufs": plan["lufs"]} if owner else None,
+    }
+
+
+@app.put("/api/brand/tag")
+async def upload_brand_tag(request: Request, filename: str):
+    """Stream the producer tag to disk (replaces the old one, which goes to the trash)."""
+    ext = Path(filename).suffix.lower()
+    if ext not in brand.AUDIO_EXTS:
+        raise HTTPException(status_code=400, detail=f"The tag must be an audio file ({', '.join(sorted(brand.AUDIO_EXTS))}).")
+    name = "producer-tag" + ext
+    target = brand_dir() / name
+    scratch = target.with_name(f"producer-tag.part{ext}")
+    size = 0
+    try:
+        with scratch.open("wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="The upload was empty.")
+        old = _brand_state()["tag"]
+        for stale in {old, target} - {None}:
+            if stale.exists():
+                _trash(stale)
+        os.replace(scratch, target)
+    finally:
+        scratch.unlink(missing_ok=True)
+    _save_brand(name, _brand_state()["settings"])
+    return get_brand()
+
+
+@app.delete("/api/brand/tag")
+def delete_brand_tag():
+    st = _brand_state()
+    if st["tag"]:
+        _trash(st["tag"])
+    _save_brand(None, st["settings"])
+    return get_brand()
+
+
+@app.put("/api/brand/settings")
+def put_brand_settings(payload: dict = Body(...)):
+    st = _brand_state()
+    _save_brand(st["name"], brand.clean_settings(payload.get("settings"), st["settings"]))
+    return get_brand(payload.get("song"))
+
+
+def _tag_for_song(owner: library.Song | None, plan: dict, dest: Path, music_lufs: float | None = None) -> dict:
+    st = plan["state"]
+    return brand.process_tag(st["tag"], dest, st["settings"], plan["key"],
+                             music_lufs if music_lufs is not None else plan["lufs"])
+
+
+@app.get("/api/brand/tag-audio")
+def brand_tag_audio(song: str | None = None, processed: bool = False):
+    """The tag as uploaded, or (``processed``) as it will sound for ``song``: its key, effects and level."""
+    st = _brand_state()
+    if not st["tag"]:
+        raise HTTPException(status_code=404, detail="No producer tag yet.")
+    if not processed:
+        return FileResponse(st["tag"])
+    owner = song_or_404(song) if song else None
+    plan = _brand_for_song(owner)
+    stamp = st["tag"].stat()
+    digest = hashlib.sha1(json.dumps([st["name"], stamp.st_mtime_ns, st["settings"], plan["key"], plan["lufs"]],
+                                     sort_keys=True).encode()).hexdigest()[:16]
+    out = brand_dir() / "preview" / f"{digest}.wav"
+    if not out.is_file():
+        for old in out.parent.glob("*.wav") if out.parent.is_dir() else []:
+            old.unlink(missing_ok=True)
+        try:
+            _tag_for_song(owner, plan, out)
+        except (subprocess.CalledProcessError, RuntimeError) as e:
+            raise HTTPException(status_code=422, detail=f"Could not process the tag: {e}")
+    return FileResponse(out, media_type="audio/wav")
 
 
 @app.get("/api/edit-video")
@@ -1985,8 +2124,50 @@ def put_edit_settings(payload: dict = Body(...)):
     return {"ok": True, "video": ev["id"]}
 
 
+def _brand_plan(owner: library.Song, raw: dict) -> dict | None:
+    """What to add around an edit: logo cards and the producer tag (all on unless the video says no).
+    The tag needs a card to sound on, so a wanted tag brings its card along. ``None`` = nothing to add."""
+    st = _brand_state()
+    want_tag = bool(st["tag"]) and raw.get("brand_tag", True) is not False
+    place = st["settings"]["placement"]
+    logo = _logo()
+    intro = (raw.get("brand_logo_in", True) is not False and logo is not None) or (want_tag and place in ("start", "both"))
+    outro = (raw.get("brand_logo_out", True) is not False and logo is not None) or (want_tag and place in ("end", "both"))
+    if not intro and not outro:
+        return None
+    return {"intro": intro, "outro": outro, "tag": want_tag}
+
+
+def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, work: Path, job: "Job") -> str:
+    """Wrap the finished edit in ``scratch`` with the logo cards and the song's version of the tag."""
+    job.message = "Adding the logo and the tag..."
+    info = editor.probe(scratch)
+    w, h = info["width"], info["height"]
+    tag_wav, note = None, ""
+    if plan["tag"]:
+        bp = _brand_for_song(owner)
+        music = brand.measure_lufs(scratch) if info["has_audio"] else None  # the clip as it ends up
+        tag_wav = work / "tag.wav"
+        done = _tag_for_song(owner, bp, tag_wav, music)
+        note = (f" Tag {done['semitones']:+d} semitones"
+                + (f" for {bp['key']}" if bp["key"] else "") + f", {done['gain_db']:+.1f} dB.")
+    logo = _logo()
+    text = owner.data.get("release_text") or ""
+    intro_png = brand.write_card(work / "intro.png", build_end_card, logo, w, h, "") if plan["intro"] else None
+    outro_png = brand.write_card(work / "outro.png", build_end_card, logo, w, h, text) if plan["outro"] else None
+    wrapped = work / "wrapped.mp4"
+    cards = brand.wrap_clip(scratch, wrapped, width=w, height=h, fps=info["fps"], seconds=info["duration"],
+                            has_audio=info["has_audio"], intro_png=intro_png, outro_png=outro_png, tag_wav=tag_wav,
+                            tag_at=_brand_state()["settings"]["placement"])
+    os.replace(wrapped, scratch)
+    result["seconds"] = result["seconds"] + cards["intro"] + cards["outro"]
+    result["brand"] = cards
+    return " With the logo" + (" and tag" if tag_wav else "") + "." + note
+
+
 def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job: "Job", scratch: Path, output: Path, *,
-              start: float | None = None, length: float | None = None, preview: bool = False):
+              start: float | None = None, length: float | None = None, preview: bool = False,
+              brand_plan: dict | None = None):
     """Shared by the export and the preview: prepare, run ``editor.export`` into ``scratch`` and move it
     to ``output``. Returns ``(result, note)``."""
     work = Path(tempfile.mkdtemp(prefix="edit_job_"))
@@ -2011,8 +2192,11 @@ def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job: "Job", s
             ass_file=plan["ass"], safe_area=plan["safe_area"], fx_config=plan["fx"],
             out_w=540 if preview else editor.OUT_W, out_h=960 if preview else editor.OUT_H, fast=preview,
         )
+        note = plan["note"]
+        if brand_plan and not preview:
+            note += _apply_brand(owner, scratch, result, brand_plan, work, job)
         os.replace(scratch, output)
-        return result, plan["note"]
+        return result, note
     finally:
         scratch.unlink(missing_ok=True)
         shutil.rmtree(work, ignore_errors=True)
@@ -2026,7 +2210,9 @@ def start_edit_export(payload: dict = Body(...)):
         info = editor.probe(src)
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    s = editor.normalise_settings(_merged_edit_settings(owner, src, payload.get("settings")), info)
+    raw = _merged_edit_settings(owner, src, payload.get("settings"))
+    s = editor.normalise_settings(raw, info)
+    brand_plan = _brand_plan(owner, raw)
     if s["audio"] == "master" and owner.master is None:
         raise HTTPException(status_code=400, detail="This song has no master audio. Use the recording's sound.")
     if s["captions"] and owner.master is None:
@@ -2045,7 +2231,7 @@ def start_edit_export(payload: dict = Body(...)):
         job.message = "Starting..."
         scratch = output.with_name(f"{output.stem}.part.mp4")
         try:
-            result, note = _edit_job(owner, src, info, s, job, scratch, output)
+            result, note = _edit_job(owner, src, info, s, job, scratch, output, brand_plan=brand_plan)
             job.status = "completed"
             job.progress = 100.0
             extras = ", ".join(x for x, on in (("Lo-Fi effects", result["fx"]), ("lyrics", result["captions"])) if on)

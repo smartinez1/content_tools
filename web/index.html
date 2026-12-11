@@ -480,6 +480,46 @@
     </section>
 
     <aside class="control-panel">
+      <div class="panel-section" id="brandSection">
+        <div class="section-title"><span>Producer tag &amp; logo (all songs)</span></div>
+        <p class="fx-note" id="brandLogo"></p>
+        <div id="brandDrop" class="songs-drop" tabindex="0">
+          Drop the producer tag here (audio), <button id="btnBrandPick" class="btn-tiny" type="button">choose a file</button>
+          <input type="file" id="brandFile" accept="audio/*" hidden>
+        </div>
+        <div id="brandTag" hidden>
+          <div class="songs-row"><span id="brandTagName"></span>
+            <button id="btnBrandOriginal" class="btn-tiny" type="button">▶ Original</button>
+            <button id="btnBrandSong" class="btn-tiny" type="button" title="As it will sound on this song: its key, effects and level">▶ For this song</button>
+            <button id="btnBrandRemove" class="btn-tiny" type="button">Remove</button></div>
+          <p class="fx-note" id="brandSongNote"></p>
+          <audio id="brandPlayer" preload="none"></audio>
+          <div class="edit-toggles edit-looks">
+            <label><input type="checkbox" id="brandRepitch"> Repitch up to the song's key</label>
+            <label><input type="checkbox" id="brandClosest" title="Take the shortest way, even if that is down"> shortest way</label>
+          </div>
+          <div class="control-group"><label for="brandNote">The tag is recorded in</label>
+            <select id="brandNote" class="text-input"></select></div>
+          <div class="edit-toggles edit-looks"><label><input type="checkbox" id="brandAuto"> Fit the level to the music</label></div>
+          <div class="control-group"><label for="brandLevel"><span id="brandLevelLabel">Level vs the music</span> (<span id="brandLevelVal">-3</span> dB)</label>
+            <input type="range" id="brandLevel" min="-24" max="12" step="0.5" value="-3"></div>
+          <div class="control-group"><label for="brandReverb">Reverb (<span id="brandReverbVal">0</span> %)</label>
+            <input type="range" id="brandReverb" min="0" max="100" step="5" value="0"></div>
+          <div class="control-group"><label for="brandTone">Tone (low-pass)</label>
+            <select id="brandTone" class="text-input">
+              <option value="0">Off</option><option value="12000">Soft (12 kHz)</option><option value="8000">Warm (8 kHz)</option>
+              <option value="5000">Dark (5 kHz)</option><option value="3000">Muffled (3 kHz)</option>
+            </select></div>
+          <div class="control-group"><label for="brandFade">Fade out (<span id="brandFadeVal">0.3</span> s)</label>
+            <input type="range" id="brandFade" min="0" max="3" step="0.1" value="0.3"></div>
+          <div class="control-group"><label for="brandPlace">Plays on</label>
+            <select id="brandPlace" class="text-input">
+              <option value="start">the logo at the start</option><option value="end">the logo at the end</option><option value="both">both logos</option>
+            </select></div>
+        </div>
+        <p class="fx-note" id="brandNote2"></p>
+      </div>
+
       <div class="panel-section">
         <div class="section-title"><span id="songsTitle">Song</span></div>
         <div id="songsEmpty" class="placeholder-msg">Pick a song in the header, or create one.</div>
@@ -785,6 +825,19 @@
         </div>
       </div>
 
+      <div class="panel-section">
+        <div class="section-title"><span>Logo &amp; producer tag</span></div>
+        <div class="edit-toggles edit-looks">
+          <label><input type="checkbox" id="editLogoIn" checked> Logo at the start</label>
+          <label><input type="checkbox" id="editLogoOut" checked> Logo at the end</label>
+          <label><input type="checkbox" id="editTag" checked> Producer tag</label>
+        </div>
+        <p class="fx-note" id="editBrandNote"></p>
+        <div class="control-group">
+          <button id="btnEditTagPlay" class="btn-tiny" type="button" hidden>▶ Hear the tag for this song</button>
+        </div>
+      </div>
+
       <div class="panel-section action-section">
         <label class="fx-note" for="editName">File name (saved in <span id="editOutDir"></span>)</label>
         <input type="text" id="editName" class="text-input" spellcheck="false">
@@ -823,6 +876,7 @@
   <script src="/static/snippets.js"></script>
   <script src="/static/stitch.js"></script>
   <script src="/static/edit.js"></script>
+  <script src="/static/brand.js"></script>
   <script src="/static/songs.js"></script>
 </body>
 </html>

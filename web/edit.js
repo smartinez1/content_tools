@@ -23,6 +23,7 @@
     btnPreview: $("btnEditPreview"),
     beatLock: $("editBeatLock"), beatGrid: $("editBeatGrid"), beatInfo: $("editBeatInfo"), beatCanvas: $("editBeats"),
     songMeta: $("editSongMeta"), fadeNote: $("editFadeNote"),
+    logoIn: $("editLogoIn"), logoOut: $("editLogoOut"), tagOn: $("editTag"), brandNote: $("editBrandNote"), btnTagPlay: $("btnEditTagPlay"),
     btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
     fadeIn: $("editFadeIn"), fadeOut: $("editFadeOut"),
     name: $("editName"), outDir: $("editOutDir"), btnExport: $("btnEditExport"),
@@ -157,6 +158,7 @@
       fx: els.fx.checked, captions: els.captions.checked, safe_area: els.safeArea.checked,
       lyrics_nudge: Number(els.nudge.value) || 0,
       beat_lock: els.beatLock.checked, beat_grid: Number(els.beatGrid.value) || 1,
+      brand_logo_in: els.logoIn.checked, brand_logo_out: els.logoOut.checked, brand_tag: els.tagOn.checked,
     };
   }
 
@@ -247,6 +249,30 @@
     if (e0 <= s0) e0 = snap(s0 + step);
     els.start.value = fmt(s0);
     els.end.value = fmt(Math.min(e0, duration() || e0));
+  }
+  async function loadBrand() {
+    els.brandNote.textContent = "";
+    els.btnTagPlay.hidden = true;
+    const name = song();
+    if (!name || !window.CtBrand) return;
+    try {
+      const b = await window.CtBrand.info(name);
+      if (song() !== name) return;
+      els.tagOn.disabled = !b.tag;
+      els.logoIn.disabled = els.logoOut.disabled = !b.logo && !b.tag;
+      const where = { start: "the logo at the start", end: "the logo at the end", both: "both logos" }[b.settings.placement];
+      const parts = [b.logo ? null : "No logo picture was found."];
+      if (b.tag) {
+        const s = b.song || {};
+        const move = !b.settings.repitch ? "not repitched" : !s.key ? "no master, so not repitched"
+          : s.shift ? `${s.key}: +${s.shift} semitones to ${s.target}` : `${s.key}: unchanged`;
+        parts.push(`Tag ${b.tag.name} on ${where} (${move}). Exports add the logo at the start and end.`);
+        els.btnTagPlay.hidden = false;
+      } else {
+        parts.push("No producer tag yet: add one in the Songs tab (it works for every song).");
+      }
+      els.brandNote.textContent = parts.filter(Boolean).join(" ");
+    } catch (_) { /* ignore */ }
   }
   async function loadSongMeta() {
     els.songMeta.textContent = "";
@@ -374,6 +400,7 @@
     }
     els.outDir.textContent = data.output;
     loadSongMeta();
+    loadBrand();
     const masterRadio = document.querySelector('input[name="editAudio"][value="master"]');
     if (masterRadio) {
       masterRadio.disabled = !data.master;
@@ -425,6 +452,9 @@
     els.nudge.value = sv.lyrics_nudge ?? 0;
     els.beatLock.checked = sv.beat_lock !== false; // on unless switched off for this video
     els.beatGrid.value = String(sv.beat_grid ?? 1);
+    els.logoIn.checked = sv.brand_logo_in !== false; // logo cards and the tag are on unless switched off
+    els.logoOut.checked = sv.brand_logo_out !== false;
+    els.tagOn.checked = sv.brand_tag !== false;
     els.lookSummary.textContent = describeLook();
     const radio = document.querySelector(`input[name="editAudio"][value="${sv.audio || "recording"}"]`);
     if (radio) radio.checked = true;
@@ -715,6 +745,9 @@
     els.nudge.addEventListener("change", changed);
     document.querySelectorAll('input[name="editFraming"]').forEach((r) => r.addEventListener("change", changed));
     [els.fx, els.captions, els.safeArea].forEach((c) => c.addEventListener("change", changed));
+    [els.logoIn, els.logoOut, els.tagOn].forEach((c) => c.addEventListener("change", changed));
+    els.btnTagPlay.addEventListener("click", () => window.CtBrand?.playForSong(song()));
+    document.addEventListener("ct:brand", () => { if (window.ctActiveTab === "edit") loadBrand(); });
     els.btnLook.addEventListener("click", () => document.querySelector('.tab-btn[data-tab="look"]').click());
     els.btnCenter.addEventListener("click", () => { st.cx = 0.5; st.cy = 0.5; changed(); });
     els.btnShot.addEventListener("click", shot);

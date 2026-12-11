@@ -76,5 +76,12 @@ def use_project(root: Path):
     import lyrics_sync_ui
 
     patcher = mock.patch.object(lyrics_sync_ui, "PROJECT_ROOT", Path(root))
+    no_logo = mock.patch.object(lyrics_sync_ui, "LOGO_FILE", None)  # a test project has no logo unless it adds one
     patcher.start()
-    return patcher.stop
+    no_logo.start()
+
+    def stop():
+        no_logo.stop()
+        patcher.stop()
+
+    return stop
