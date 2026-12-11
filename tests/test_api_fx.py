@@ -260,7 +260,9 @@ class TestFxFrameEndpoint(unittest.TestCase):
     def test_clip_errors_name_the_missing_file(self):
         res = self.client.post("/api/fx-clip", json={"song_name": "nope"})
         self.assertEqual(res.status_code, 404)
-        self.assertIn("Compose.mp4", res.json()["detail"])
+        self.assertIn("nope", res.json()["detail"])  # the song isn't in the library
+        res = self.client.post("/api/fx-clip", json={"song_name": "song", "video": "mobile-nope"})
+        self.assertEqual(res.status_code, 404)  # a video id that doesn't exist
         res = self.client.post("/api/fx-clip", json={"song_name": "song", "duration": "x"})
         self.assertEqual(res.status_code, 400)
 

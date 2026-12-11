@@ -143,6 +143,8 @@ def plan_migration(root: Path) -> Plan:
 
     for display in names.by_key.values():
         data = library.default_song_data(display)
+        data.pop("videos")  # filled by the schema-1 -> 2 upgrade below
+        data["compose"] = {}
         data["aliases"] = aliases.get(display, [])
         plan.songs[display] = data
 
@@ -296,7 +298,7 @@ def apply_plan(plan: Plan) -> Path:
             continue
         entries.append({"op": "create", "path": str(target)})
         flush()
-        library.write_json_atomic(target, data)
+        library.write_json_atomic(target, library.upgrade_song_data(data)[0])
     # tidy: remove old folders that are now empty (a lone .DS_Store counts as empty)
     for folder in (plan.root / "wav_files", plan.root / "lyrics", plan.root / "recordings",
                    plan.root / "oto_generated_clips" / "joined", plan.root / "oto_generated_clips",

@@ -61,7 +61,7 @@ class TestSongList(LibraryCase):
 
     def test_song_json_pointing_at_a_missing_file_reports_none(self):
         song = ui.lib().get("other")
-        song.data["compose"]["mobile"] = "footage/gone.mp4"
+        song.set_compose("mobile", "footage/gone.mp4")
         song.save()
         other = {s["name"]: s for s in ui.get_songs()["songs"]}["other"]
         self.assertIsNone(other["video_path"])
