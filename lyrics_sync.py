@@ -972,7 +972,7 @@ def main():
         entry = library.Library(PROJECT_ROOT).get(args.song)
         if entry is None:
             sys.exit(f"No song {args.song!r} in {PROJECT_ROOT / library.SONGS_DIRNAME} (create it in the Songs tab).")
-        video = args.video or entry.compose("mobile")
+        video = args.video or entry.video_source(entry.default_video("mobile"))
         if video is None:
             sys.exit(f"{entry.name!r} has no mobile video (set one in the Songs tab).")
         video = video.expanduser().resolve()

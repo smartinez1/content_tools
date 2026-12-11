@@ -71,7 +71,7 @@ class TestUpgrade(unittest.TestCase):
             (folder / "song.json").write_text(json.dumps(V1))
             song = library.Song(folder)
             self.assertTrue(song.upgraded)
-            self.assertEqual(song.time_offset("youtube"), -0.04)
+            self.assertEqual(song.video_offset(song.default_video("youtube")), -0.04)
             song.save()
             self.assertEqual(json.loads((folder / "song.json.v1.bak").read_text())["version"], 1)
             self.assertEqual(json.loads((folder / "song.json").read_text())["version"], 2)
@@ -103,9 +103,9 @@ class TestVideosModel(unittest.TestCase):
         self.assertIsNone(self.song.default_video("youtube"))
 
     def test_set_compose_creates_or_repoints_the_main_video(self):
-        self.song.set_compose("youtube", "footage/a.mp4")
+        self.song.set_video_source(self.song.ensure_default_video("youtube"), "footage/a.mp4")
         self.assertEqual(self.song.default_video("youtube")["id"], "youtube-main")
-        self.song.set_compose("youtube", "footage/b.mp4")
+        self.song.set_video_source(self.song.ensure_default_video("youtube"), "footage/b.mp4")
         self.assertEqual(len(self.song.videos()), 2)
         self.assertEqual(self.song.default_video("youtube")["source"], "footage/b.mp4")
 

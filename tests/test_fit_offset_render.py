@@ -202,7 +202,7 @@ class TestRenderIsSafe(unittest.TestCase):
         song = add_song(root, "song", timings=[line("hello world", 1, 3)])
         (song.footage_dir).mkdir(exist_ok=True)
         (song.footage_dir / "song - Compose.mp4").write_bytes(b"src")
-        song.set_compose("mobile", "footage/song - Compose.mp4")
+        song.set_video_source(song.ensure_default_video("mobile"), "footage/song - Compose.mp4")
         song.save()
         self.dir = song.exports_dir("mobile")
         self.dir.mkdir(parents=True)

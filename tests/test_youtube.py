@@ -155,7 +155,7 @@ class TestYoutubeApi(unittest.TestCase):
             ffmpeg("-f", "lavfi", "-i", f"testsrc=size={size}:rate=15:duration=12",
                    "-f", "lavfi", "-i", audio,
                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(song.folder / rel))
-            song.set_compose(fmt, rel)
+            song.set_video_source(song.ensure_default_video(fmt), rel)
             out = song.exports_dir(fmt)
             out.mkdir(parents=True)
             (out / "song - lyrics.mp4").write_bytes((song.folder / rel).read_bytes())

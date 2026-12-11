@@ -305,23 +305,15 @@ class Song:
         p = self.edit_output(v) if v.get("kind") == "edit" else self.lyric_output(v)
         return p if p.is_file() else None
 
-    def compose(self, fmt: str) -> Path | None:
-        """The source of the format's default lyric video (schema 1's ``compose[fmt]``)."""
-        return self.video_source(self.default_video(fmt))
+    def ensure_default_video(self, fmt: str) -> dict:
+        """The format's default lyric video, made (tag ``main``, no source yet) when there is none."""
+        return self.default_video(fmt) or self.add_video(fmt, "main")
 
-    def set_compose(self, fmt: str, rel: str | None) -> dict | None:
-        """Point the format's default lyric video at ``rel`` (creating ``<fmt>-main`` if needed)."""
-        v = self.default_video(fmt)
-        if rel is None:
-            if v:
-                v["source"] = None
-            return v
-        if v is None:
-            v = self.add_video(fmt, "main", rel)
-        else:
-            self.path(rel)
-            v["source"] = rel
-        return v
+    def set_video_source(self, v: dict, rel: str | None) -> None:
+        """Point a video at a file of the song (``None`` clears it)."""
+        if rel is not None:
+            self.path(rel)  # refuses anything outside the song folder
+        v["source"] = rel
 
     @property
     def footage_dir(self) -> Path:
@@ -348,17 +340,16 @@ class Song:
         return p if p.is_file() else None
 
     # ---- settings ----
-    def time_offset(self, fmt: str, vid: str | None = None) -> float:
-        v = self.video(vid) if vid else self.default_video(fmt)
+    @staticmethod
+    def video_offset(v: dict | None) -> float:
+        """The subtitle timing offset of a video (0 when there is none)."""
         try:
             return float((v or {}).get("time_offset", 0.0) or 0.0)
         except (TypeError, ValueError):
             return 0.0
 
-    def set_time_offset(self, fmt: str, value: float, vid: str | None = None) -> None:
-        v = self.video(vid) if vid else self.default_video(fmt)
-        if v is None:
-            v = self.add_video(fmt, "main")
+    @staticmethod
+    def set_video_offset(v: dict, value: float) -> None:
         v["time_offset"] = round(float(value), 3)
 
     # ---- clips ----
@@ -414,7 +405,7 @@ class Song:
             "analysis": self.analysis,
             "lyrics": bool(self.lyrics),
             "timings": bool(self.timings),
-            "compose": {f: bool(self.compose(f)) for f in FORMAT_IDS},
+            "compose": {f: bool(self.video_source(self.default_video(f))) for f in FORMAT_IDS},
             "lyric_videos": {f: bool(self.lyric_video(f)) for f in FORMAT_IDS},
             "snippets": sum(count(self.snippets_dir(f), "*.mp4") for f in FORMAT_IDS),
             "edits": count(self.edits_dir, "*.mp4"),

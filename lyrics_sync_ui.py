@@ -355,7 +355,7 @@ def get_songs(format: str | None = None):
     fmt = _format_id(format)
     songs = []
     for song in lib().songs():
-        video = song.compose(fmt)
+        video = _source_of_format(song, fmt)
         rendered = song.lyric_video(fmt)
         songs.append(
             {
@@ -763,7 +763,7 @@ MAX_TIME_OFFSET = 5.0  # the studio's offset slider range
 @app.get("/api/song-settings/{song_name}")
 def get_song_settings(song_name: str, format: str | None = None, video: str | None = None):
     song, v, fmt = _vctx(song_name, video, format)
-    return {"time_offset": song.time_offset(fmt, v["id"] if v else None)}
+    return {"time_offset": _offset_of(song, fmt, v["id"] if v else None)}
 
 
 @app.put("/api/song-settings/{song_name}")
@@ -776,7 +776,7 @@ def put_song_settings(song_name: str, data: dict = Body(...)):
     if not math.isfinite(offset):
         raise HTTPException(status_code=400, detail="time_offset must be a number")
     offset = round(max(-MAX_TIME_OFFSET, min(MAX_TIME_OFFSET, offset)), 2)
-    song.set_time_offset(fmt, offset, v["id"] if v else None)
+    song.set_video_offset(v or song.ensure_default_video(fmt), offset)
     song.save()
     return {"time_offset": offset}
 
@@ -1196,6 +1196,16 @@ def _fmt_stamp(t: float) -> str:
     return f"{int(t // 60):02d}m{t % 60:05.2f}s"
 
 
+def _source_of_format(song: library.Song, fmt: str) -> Path | None:
+    """The source file of the format's default lyric video."""
+    return song.video_source(song.default_video(fmt))
+
+
+def _offset_of(song: library.Song, fmt: str, vid: str | None = None) -> float:
+    """A video's subtitle offset: the video ``vid`` when named, else the format's default video."""
+    return song.video_offset(song.video(vid) if vid else song.default_video(fmt))
+
+
 def _snippet_beats(payload: dict, video: Path, cfg: SnippetConfig):
     """The beat grid snippets snap to: the one the Edit tab uses, following a tempo set by hand for the song."""
     owner = lib().get(payload.get("song_name") or "")
@@ -1447,8 +1457,8 @@ def stitch_sources(song: str | None = None):
             fmt: {
                 "path": _rel(owner.footage_dir / _compose_name(owner, fmt)),
                 "exists": (owner.footage_dir / _compose_name(owner, fmt)).is_file(),
-                "current": owner.compose(fmt) is not None
-                and owner.compose(fmt).name == _compose_name(owner, fmt),
+                "current": _source_of_format(owner, fmt) is not None
+                and _source_of_format(owner, fmt).name == _compose_name(owner, fmt),
             }
             for fmt in FORMATS
         }
@@ -1570,7 +1580,7 @@ def start_stitch(payload: dict = Body(...)):
             if vid is not None and vid.get("format") == target and vid.get("kind") == "lyric":
                 vid["source"] = fresh.rel(output)  # the selected video, when it is of that format
             else:
-                fresh.set_compose(target, fresh.rel(output))
+                fresh.set_video_source(fresh.ensure_default_video(target), fresh.rel(output))
             fresh.save()
             result["output"] = str(output)
             job.status = "completed"
@@ -1645,7 +1655,7 @@ def _edit_playable(song: library.Song, src: Path) -> Path | None:
 def _edit_candidates(song: library.Song) -> list[Path]:
     """Footage that can be edited: everything in footage/ except the Oto pieces and the song's own
     phone / YouTube versions."""
-    skip = {c.resolve() for c in (song.compose(f) for f in FORMATS) if c}
+    skip = {c.resolve() for c in (_source_of_format(song, f) for f in FORMATS) if c}
     return [p for p in editor.list_recordings(song.footage_dir) if p.resolve() not in skip]
 
 
@@ -1725,7 +1735,7 @@ def edit_sources(song: str | None = None):
         "master": owner.master.name if owner.master else None,
         "lyrics_ready": bool(owner.timings),
         "edit_defaults": owner.data.get("edit_defaults") or {},
-        "mobile_offset": owner.time_offset(DEFAULT_FORMAT, owner.data.get("timings_ref")),
+        "mobile_offset": _offset_of(owner, DEFAULT_FORMAT, owner.data.get("timings_ref")),
         "output": _rel(owner.edits_dir),
         "out": {"width": editor.OUT_W, "height": editor.OUT_H, "fps": editor.OUT_FPS},
     }
@@ -2031,7 +2041,7 @@ def _edit_position(owner: library.Song, src: Path, start: float) -> dict | None:
 def _master_lag(owner: library.Song) -> float:
     """How much later the master plays the song than the phone video the lyrics were timed on
     (measured once, cached in song.json)."""
-    master, mobile = owner.master, owner.compose("mobile")
+    master, mobile = owner.master, _source_of_format(owner, "mobile")
     if master is None or mobile is None:
         return 0.0
     key = [master.name, mobile.name, master.stat().st_size, mobile.stat().st_size]
@@ -2080,7 +2090,7 @@ def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: 
     if s["safe_area"]:
         plan["safe_area"] = parse_safe_area(True, DEFAULT_FORMAT)
     if s["captions"]:
-        offset = owner.time_offset(DEFAULT_FORMAT) + _master_lag(owner) - plan["master_position"] + s["lyrics_nudge"]
+        offset = _offset_of(owner, DEFAULT_FORMAT) + _master_lag(owner) - plan["master_position"] + s["lyrics_nudge"]
         text = editor.lyrics_ass(owner.timings, s["look"]["style"], length, time_offset=offset,
                                  safe_area=plan["safe_area"], ref=FORMATS[DEFAULT_FORMAT]["ref"])
         plan["lyric_offset"] = offset
@@ -2434,7 +2444,7 @@ def _lyric_clip_offset(owner: library.Song, src: Path, s: dict) -> dict:
         return {"offset": None, "note": str(e)}
     if not entry or entry["confidence"] < editor.MIN_CONFIDENCE:
         return {"offset": None, "note": "No clear match with the master at the in point, so the lyrics can't be placed."}
-    offset = (owner.time_offset(DEFAULT_FORMAT, owner.data.get("timings_ref")) + _master_lag(owner)
+    offset = (_offset_of(owner, DEFAULT_FORMAT, owner.data.get("timings_ref")) + _master_lag(owner)
               - entry["position"] + s["lyrics_nudge"])
     return {"offset": round(offset, 3), "note": ""}
 
@@ -2677,7 +2687,7 @@ def _song_detail(song: library.Song) -> dict:
                if p.is_file() and p.suffix.lower() in library.VIDEO_EXTS and ".part." not in p.name
                and not p.name.startswith(".")] if song.footage_dir.is_dir() else []
     oto = [_file_row(song, p) for p in sorted(song.oto_dir.glob("*.mp4"))] if song.oto_dir.is_dir() else []
-    compose = {f: song.rel(song.compose(f)) if song.compose(f) else None for f in FORMATS}
+    compose = {f: song.rel(_source_of_format(song, f)) if _source_of_format(song, f) else None for f in FORMATS}
     by_source = {v.get("source"): v for v in song.videos() if v.get("source")}
     clip_files = {c.get("file"): c for c in song.clips()}
     for row in footage:
@@ -2705,7 +2715,7 @@ def _song_detail(song: library.Song) -> dict:
         "compose": compose,
         "videos": [_video_row(song, v) for v in song.videos()],
         "exports": exports,
-        "offsets": {f: song.time_offset(f) for f in FORMATS},
+        "offsets": {f: _offset_of(song, f) for f in FORMATS},
     }
 
 
@@ -2870,9 +2880,9 @@ def set_song_compose(song_id: str, payload: dict = Body(...)):
             raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
         if not target or not target.is_file() or target.suffix.lower() not in library.VIDEO_EXTS:
             raise HTTPException(status_code=404, detail="Video not found in the song.")
-        song.set_compose(fmt, song.rel(target))
-    else:
-        song.set_compose(fmt, None)
+        song.set_video_source(song.ensure_default_video(fmt), song.rel(target))
+    elif song.default_video(fmt):
+        song.set_video_source(song.default_video(fmt), None)
     song.save()
     return _song_detail(song)
 
