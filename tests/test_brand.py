@@ -18,6 +18,7 @@ from helpers import add_song, make_video, use_project
 import brand
 import editor
 import library
+import media
 from lyrics_sync import find_ffmpeg
 
 try:
@@ -107,7 +108,7 @@ class TestProcess(unittest.TestCase):
             self.assertEqual(done["semitones"], 7)
             self.assertAlmostEqual(peak_hz(out), 261.63 * 2 ** (7 / 12), delta=6)
             self.assertAlmostEqual(done["seconds"], 1.0, delta=0.1)  # the length is kept
-            self.assertAlmostEqual(brand.measure_lufs(out), -17.0, delta=1.5)  # music -14 + (-3)
+            self.assertAlmostEqual(media.measure_lufs(out), -17.0, delta=1.5)  # music -14 + (-3)
             louder = brand.process_tag(tag, tmp / "o2.wav", {"level_db": 0}, "G major", -14.0)
             self.assertGreater(louder["gain_db"], done["gain_db"])
 

@@ -1,0 +1,126 @@
+{
+  "meta": {
+    "generatedAt": "2026-11-10T19:35:42.164Z",
+    "rangeLabel": "all",
+    "agents": [
+      "claude"
+    ],
+    "projectFilter": "all",
+    "totals": {
+      "sessions": 1,
+      "durationMs": 19380,
+      "turns": 1,
+      "files": 0,
+      "netLines": 0,
+      "toolCallsTotal": 0,
+      "toolSuccessRate": 0,
+      "totalCostUSD": 0.068482,
+      "cacheReadCostUSD": 0,
+      "pricedSessions": 1
+    },
+    "unpricedModels": [],
+    "estimatedModels": [],
+    "localModels": [],
+    "coverage": [
+      {
+        "agentName": "claude",
+        "total": 1,
+        "priced": 1,
+        "withLog": 1
+      }
+    ],
+    "periodStart": "2026-11-10T19:34:58.968Z",
+    "periodEnd": "2026-11-10T19:35:18.348Z"
+  },
+  "sessions": [
+    {
+      "sessionId": "aa2becfe-de8d-42b8-b6d8-a653ceb56528",
+      "agentName": "claude",
+      "provider": "ai-run-sso",
+      "title": "how do I use that pyproject.toml?",
+      "project": "/Users/santiago_martinez2/Documents/personal/cerca/content_tools",
+      "branch": "main",
+      "startTime": 1794339298968,
+      "durationMs": 19380,
+      "turns": 1,
+      "fileOps": 0,
+      "linesAdded": 0,
+      "linesRemoved": 0,
+      "linesModified": 0,
+      "netLines": 0,
+      "filesChanged": 0,
+      "filesWritten": 0,
+      "filesEdited": 0,
+      "toolCallsTotal": 0,
+      "toolCallsSuccess": 0,
+      "toolCallsFailure": 0,
+      "models": [
+        "claude-haiku-4-5-20251001"
+      ],
+      "languages": [],
+      "tools": [],
+      "tokens": {
+        "input": 3,
+        "output": 355,
+        "cacheRead": 0,
+        "cacheCreation": 33352,
+        "cacheCreation1h": 33352,
+        "total": 33710
+      },
+      "costUSD": 0.068482,
+      "cacheReadCostUSD": 0,
+      "perModelCost": [
+        {
+          "model": "claude-haiku-4-5-20251001",
+          "tokens": {
+            "input": 3,
+            "output": 355,
+            "cacheRead": 0,
+            "cacheCreation": 33352,
+            "cacheCreation1h": 33352,
+            "total": 33710
+          },
+          "costUSD": 0.068482,
+          "unpriced": false
+        }
+      ],
+      "hadLog": true,
+      "agentSessionFile": "/Users/santiago_martinez2/.claude/projects/-Users-santiago-martinez2-Documents-personal-cerca-content-tools/d41690dd-13ec-483b-9be3-483d19e8feb9.jsonl",
+      "costSource": "native-estimate",
+      "costBasis": "standard-api-tokens",
+      "dispatchesComplete": true,
+      "rootOwnCostUSD": 0.068482,
+      "unlinkedCostUSD": 0,
+      "unlinkedAgentIds": [],
+      "rootOwnTokens": {
+        "input": 3,
+        "output": 355,
+        "cacheRead": 0,
+        "cacheCreation": 33352,
+        "cacheCreation1h": 33352,
+        "total": 33710
+      },
+      "unlinkedTokens": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheCreation": 0,
+        "cacheCreation1h": 0,
+        "total": 0
+      },
+      "modelTimeline": [
+        {
+          "t": 1794339318348,
+          "model": "claude-haiku-4-5-20251001",
+          "costUSD": 0.068482,
+          "tokens": 33710
+        }
+      ],
+      "routedTurnsPct": 0,
+      "skillInvocations": [],
+      "agentInvocations": [],
+      "commandInvocations": [],
+      "sessionSource": "Pure chat"
+    }
+  ]
+}

@@ -8,7 +8,6 @@ and the export so what you see is what you get.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from pathlib import Path
 
@@ -17,12 +16,12 @@ from lyrics_sync import (
     YOUTUBE_AUDIO_ARGS,
     CaptionStyle,
     build_ass,
-    find_ffmpeg,
     safe_area_filter,
     safe_area_style,
     stage_ass,
     video_encode_args,
 )
+from media import decode_mono, fade_filters, find_ffmpeg, probe  # noqa: F401 (probe is re-exported)
 
 OUT_W, OUT_H = 1080, 1920
 OUT_FPS = 60
@@ -140,25 +139,6 @@ def build_filter(s: dict, info: dict, *, ass_file: Path | None = None, safe_area
     return chain
 
 
-def probe(path: Path, ffmpeg: str | None = None) -> dict:
-    """Size, fps, duration and whether there is sound (from ffmpeg's banner, no ffprobe needed)."""
-    ffmpeg = ffmpeg or find_ffmpeg()
-    info = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
-    size = re.search(r"Video:.*?, (\d{2,5})x(\d{2,5})", info)
-    if not size:
-        raise RuntimeError(f"No video track in {path.name}")
-    fps = re.search(r"(\d+(?:\.\d+)?) fps", info)
-    dur = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", info)
-    seconds = (int(dur.group(1)) * 3600 + int(dur.group(2)) * 60 + float(dur.group(3))) if dur else 0.0
-    return {
-        "width": int(size.group(1)),
-        "height": int(size.group(2)),
-        "fps": float(fps.group(1)) if fps else 30.0,
-        "duration": seconds,
-        "has_audio": bool(re.search(r"Stream #.*Audio:", info)),
-    }
-
-
 def list_recordings(folder: Path) -> list[Path]:
     if not folder.is_dir():
         return []
@@ -266,23 +246,8 @@ def find_in_master(master: Path, clip: Path, *, clip_start: float = 0.0, seconds
     import numpy as np
     from scipy.signal import fftconvolve
 
-    ffmpeg = find_ffmpeg()
-
-    def decode(path: Path, start: float | None, length: float | None):
-        cmd = [ffmpeg, "-v", "error"]
-        if start:
-            cmd += ["-ss", f"{start:.3f}"]
-        cmd += ["-i", str(path)]
-        if length:
-            cmd += ["-t", f"{length:.3f}"]
-        cmd += ["-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
-        proc = subprocess.run(cmd, capture_output=True)
-        if proc.returncode != 0 or not proc.stdout:
-            raise RuntimeError(f"Could not read the audio of {path.name}")
-        return np.frombuffer(proc.stdout, dtype=np.float32).copy()
-
-    needle = decode(clip, clip_start, seconds)
-    hay = decode(master, None, None)
+    needle = decode_mono(clip, sr, clip_start or 0.0, seconds)
+    hay = decode_mono(master, sr)
     if len(needle) < sr * 2:
         raise RuntimeError("Not enough sound in the recording to match it (need at least 2 s).")
     if len(hay) < len(needle):
@@ -385,12 +350,7 @@ def export(src: Path, output: Path, settings: dict, info: dict, *, master: Path 
     if s["audio"] == "mute" or (not use_master and not info.get("has_audio")):
         cmd += ["-an"]
     else:
-        afilters = []
-        if s["fade_in"]:
-            afilters.append(f"afade=t=in:st=0:d={min(s['fade_in'], length):.3f}")
-        if s["fade_out"]:
-            d = min(s["fade_out"], length)
-            afilters.append(f"afade=t=out:st={max(0.0, length - d):.3f}:d={d:.3f}")
+        afilters = fade_filters(length, s["fade_in"], s["fade_out"])
         cmd += ["-map", "1:a:0" if use_master else "0:a:0"]
         if afilters:
             cmd += ["-af", ",".join(afilters)]

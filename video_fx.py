@@ -25,6 +25,7 @@ import librosa
 import numpy as np
 
 from lyrics_sync import YOUTUBE_AUDIO_ARGS, video_encode_args
+from media import find_ffmpeg
 
 BANDS = ("low", "mid", "high")
 
@@ -249,17 +250,6 @@ def aesthetic_schema() -> dict:
             for name, spec in AESTHETIC_SPECS.items()
         },
     }
-
-
-def find_ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
-        raise RuntimeError("ffmpeg not found")
 
 
 def extract_audio_from_video(

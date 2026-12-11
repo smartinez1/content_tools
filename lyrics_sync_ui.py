@@ -33,6 +33,7 @@ import audio_analysis
 import brand
 import editor
 import library
+import media
 from lyrics_sync import (
     DEFAULT_FORMAT,
     FORMATS,
@@ -1748,7 +1749,6 @@ def _song_analysis(owner: library.Song, refresh: bool = False) -> dict | None:
                 fresh = audio_analysis.analyse_track(owner.master)
             except Exception as e:
                 raise HTTPException(status_code=422, detail=f"Could not analyse the master: {e}")
-            fresh["lufs"] = brand.measure_lufs(owner.master)
             owner.set_analysis(fresh)
             cached = owner.analysis
     return cached
@@ -1947,7 +1947,7 @@ def brand_card_preview(which: str = "start", song: str | None = None):
             if st["tag"] and settings["placement"] in (which, "both"):
                 tag_wav = work / "tag.wav"
                 _tag_for_song(owner, plan, tag_wav)
-            tag_len = brand._duration(tag_wav) if tag_wav else 0.0
+            tag_len = media.duration(tag_wav) if tag_wav else 0.0
             d_in, d_out = brand.card_seconds(settings, tag_len, settings["placement"], which == "start", which == "end")
             intro, outro = _render_cards(settings, logo, (owner.data.get("release_text") if owner else "") or "",
                                          360, 640, 30.0, d_in, d_out, work, tag_wav)
@@ -2237,14 +2237,14 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
     tag_wav, note = None, ""
     if plan["tag"]:
         bp = _brand_for_song(owner)
-        music = brand.measure_lufs(scratch) if info["has_audio"] else None  # the clip as it ends up
+        music = media.measure_lufs(scratch) if info["has_audio"] else None  # the clip as it ends up
         tag_wav = work / "tag.wav"
         done = _tag_for_song(owner, bp, tag_wav, music)
         note = (f" Tag {done['semitones']:+d} semitones"
                 + (f" for {bp['key']}" if bp["key"] else "")
                 + (f", tempo x{done['speed']:.2f}" if abs(done["speed"] - 1) > 0.005 else "")
                 + f", {done['gain_db']:+.1f} dB.")
-    d_in, d_out = brand.card_seconds(settings, brand._duration(tag_wav) if tag_wav else 0.0, settings["placement"],
+    d_in, d_out = brand.card_seconds(settings, media.duration(tag_wav) if tag_wav else 0.0, settings["placement"],
                                      plan["intro"], plan["outro"])
     job.progress = 96.0
     job.message = "Rendering the logo cards..."

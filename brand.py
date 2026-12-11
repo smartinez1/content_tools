@@ -18,7 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from lyrics_sync import find_ffmpeg, video_encode_args
+from lyrics_sync import video_encode_args
+from media import duration, fade_filters, find_ffmpeg, measure_lufs
 from snippets import TRANSITIONS, apply_transitions, card_frame
 
 NOTES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -121,28 +122,6 @@ def _atempo(factor: float) -> list[str]:
     return out
 
 
-# ---------------- loudness ----------------
-
-def measure_lufs(path: Path, start: float = 0.0, length: float | None = None) -> float | None:
-    """Integrated loudness (LUFS, EBU R128) of a stretch of a file; ``None`` when silent or unreadable."""
-    cmd = [find_ffmpeg(), "-hide_banner", "-nostats"]
-    if start > 0:
-        cmd += ["-ss", f"{start:.3f}"]
-    if length is not None:
-        cmd += ["-t", f"{length:.3f}"]
-    cmd += ["-i", str(path), "-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-"]
-    err = subprocess.run(cmd, capture_output=True, text=True).stderr
-    found = re.findall(r"\bI:\s+(-?\d+(?:\.\d+)?) LUFS", err)
-    value = float(found[-1]) if found else None
-    return value if value is not None and value > -70 else None
-
-
-def _duration(path: Path) -> float:
-    info = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
-    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", info)
-    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
-
-
 # ---------------- the tag ----------------
 
 def _shape(settings: dict, shift: int, speed: float = 1.0) -> list[str]:
@@ -181,26 +160,20 @@ def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, musi
         else:
             gain = settings["level_db"]
         gain = min(18.0, max(-30.0, gain))
-        dur = _duration(shaped)
-        chain = [f"volume={gain:.2f}dB"]
-        fin = min(settings["fade_in"], dur / 2)
-        if fin > 0:
-            chain.append(f"afade=t=in:st=0:d={fin:.3f}")
-        fade = min(settings["fade_out"], dur)
-        if fade > 0:
-            chain.append(f"afade=t=out:st={max(0.0, dur - fade):.3f}:d={fade:.3f}")
+        dur = duration(shaped)
+        chain = [f"volume={gain:.2f}dB", *fade_filters(dur, min(settings["fade_in"], dur / 2), settings["fade_out"])]
         chain.append("alimiter=limit=0.95")
         out.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", str(shaped), "-af", ",".join(chain),
                         "-ar", str(SR), "-ac", "2", str(out)], check=True, capture_output=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    return {"semitones": shift, "speed": round(speed, 3), "gain_db": round(gain, 1), "seconds": round(_duration(out), 2),
+    return {"semitones": shift, "speed": round(speed, 3), "gain_db": round(gain, 1), "seconds": round(duration(out), 2),
             "target": target_note(song_key)}
 
 
 def tag_info(tag: Path) -> dict:
-    return {"name": tag.name, "seconds": round(_duration(tag), 2), "lufs": measure_lufs(tag)}
+    return {"name": tag.name, "seconds": round(duration(tag), 2), "lufs": measure_lufs(tag)}
 
 
 # ---------------- logo cards around a clip ----------------
@@ -312,7 +285,7 @@ def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, sec
         graph.append(f"{a}aresample={SR},aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
         labels.append((f"[v{i}]", f"[a{i}]"))
     if blend > 0 and len(pieces) > 1:
-        lengths = [_duration(x) for x in pieces]
+        lengths = [duration(x) for x in pieces]
         b = max(0.05, min(blend, *(d / 2 for d in lengths)))
         vcur, acur, total = labels[0][0], labels[0][1], lengths[0]
         for i in range(1, len(pieces)):

@@ -39,6 +39,11 @@ from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
+from media import (  # noqa: F401 (find_ffmpeg is re-exported for the other modules)
+    decode_mono,
+    find_ffmpeg,
+)
+
 PROJECT_ROOT = Path(os.environ.get("LYRICS_PROJECT_ROOT", Path(__file__).resolve().parent.parent))
 LYRICS_DIR = PROJECT_ROOT / "lyrics"
 AUDIO_DIR = PROJECT_ROOT / "wav_files"
@@ -102,18 +107,6 @@ def hex_to_ass_color(color_str: str, default_alpha: int = 0) -> str:
     else:
         return "&H00FFFFFF"
     return f"&H{a:02X}{b:02X}{g:02X}{r:02X}"
-
-
-def find_ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
-
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
-        sys.exit("ffmpeg not found. Install it with 'brew install ffmpeg' or 'pip install imageio-ffmpeg'.")
 
 
 def put_ffmpeg_on_path() -> str:
@@ -651,20 +644,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + "\n".join(dialogues) + "\n"
 
 
-def _decode_mono(ffmpeg: str, media: Path, seconds: float, sr: int):
-    """First ``seconds`` of a file's audio as mono float32 at ``sr`` Hz."""
-    import numpy as np
-
-    proc = subprocess.run(
-        [ffmpeg, "-v", "error", "-i", str(media), "-t", f"{seconds:.3f}", "-vn", "-ac", "1",
-         "-ar", str(sr), "-f", "f32le", "-"],
-        capture_output=True,
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError(f"Could not read the audio of {media.name}")
-    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
-
-
 def estimate_offset(reference: Path, other: Path, seconds: float = 60.0, max_lag: float = 30.0,
                     sr: int = 8000) -> dict:
     """How much later (+) or earlier (-) ``other`` plays the same song than ``reference``.
@@ -677,9 +656,8 @@ def estimate_offset(reference: Path, other: Path, seconds: float = 60.0, max_lag
     import numpy as np
     from scipy.signal import correlate, correlation_lags
 
-    ffmpeg = find_ffmpeg()
-    a = _decode_mono(ffmpeg, reference, seconds, sr)
-    b = _decode_mono(ffmpeg, other, seconds, sr)
+    a = decode_mono(reference, sr, length=seconds)
+    b = decode_mono(other, sr, length=seconds)
     n = min(len(a), len(b))
     if n < sr:
         raise RuntimeError("Not enough audio to compare (need at least a second).")
