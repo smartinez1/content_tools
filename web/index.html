@@ -661,10 +661,12 @@
           <button id="btnCutReset" class="btn-tiny" type="button">Reset</button>
         </div>
         <span class="lines-meta" id="editInfo">Pick a recording on the right.</span>
+        <span class="lines-meta" id="editSongMeta" title="Computed from the song's master"></span>
       </div>
 
       <div class="snip-range-card">
         <div class="snip-strip" id="editStrip" title="Click to seek">
+          <canvas class="snip-beats" id="editBeats"></canvas>
           <div class="snip-strip-sel" id="editStripSel" title="Drag to move, drag the edges to trim">
             <span class="snip-handle left" data-edge="start"></span>
             <span class="snip-handle right" data-edge="end"></span>
@@ -686,6 +688,15 @@
             <button class="btn-tiny" data-edit="end+">+</button>
             <button class="btn-tiny" data-edit="end-now" title="Out = playhead">⌖ playhead</button>
           </div>
+        </div>
+        <div class="snip-range-row">
+          <label class="switch-label" title="In, Out and the fades snap to the beat of the recording"><input type="checkbox" id="editBeatLock" checked> Lock to beat</label>
+          <select id="editBeatGrid" class="text-input" title="What In / Out snap to">
+            <option value="0.5">½ beat</option>
+            <option value="1" selected>Beat</option>
+            <option value="4">Bar (4 beats)</option>
+          </select>
+          <span class="lines-meta" id="editBeatInfo"></span>
         </div>
         <div class="snip-range-row">
           <button id="btnPlayRange" class="btn-secondary">▶ Play selection</button>
@@ -768,8 +779,9 @@
         </div>
         <p class="fx-note" id="editMatchNote"></p>
         <div class="edit-trim">
-          <label>Fade in <input type="number" id="editFadeIn" class="text-input" min="0" max="10" step="0.1" value="0"></label>
-          <label>Fade out <input type="number" id="editFadeOut" class="text-input" min="0" max="10" step="0.1" value="0"></label>
+          <label>Fade in (s) <input type="number" id="editFadeIn" class="text-input" min="0" max="10" step="0.1" value="0"></label>
+          <label>Fade out (s) <input type="number" id="editFadeOut" class="text-input" min="0" max="10" step="0.1" value="0"></label>
+          <span class="lines-meta" id="editFadeNote">Picture and sound; whole beats when the beat is locked.</span>
         </div>
       </div>
 

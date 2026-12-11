@@ -31,6 +31,18 @@
   window.currentVideoId = () => (typeof currentVideo !== "undefined" ? currentVideo : null);
   const q = encodeURIComponent;
 
+  // tempo, key and length of the master: from the library when already computed, else asked for
+  async function showAnalysis(detail) {
+    const line = el("div", { className: "lines-meta", textContent: "analysing the master..." });
+    els.master.append(line);
+    const text = (a) => ["Tempo:", a.bpm ? `${a.bpm} BPM` : "unclear", a.key, a.duration ? `${Math.floor(a.duration / 60)}:${String(Math.round(a.duration % 60)).padStart(2, "0")}` : null,
+      a.loudness_db != null ? `${a.loudness_db} dBFS` : null].filter(Boolean).join(" · ");
+    try {
+      const a = detail.analysis || (await api(`/api/library/songs/${q(detail.id)}/analysis`));
+      line.textContent = text(a);
+    } catch (_) { line.textContent = ""; }
+  }
+
   function el(tag, props = {}, ...kids) {
     const node = Object.assign(document.createElement(tag), props);
     kids.forEach((k) => node.append(k));
@@ -207,6 +219,8 @@
             btn("▶", "Play the master", () => play(mediaUrl(detail.master_file.path))))
         : el("div", { className: "placeholder-msg", textContent: "No master yet: drop a .wav above (or pick one from the inbox)." })
     );
+
+    if (detail.master_file) showAnalysis(detail);
 
     // lyrics
     if (document.activeElement !== els.lyrics) els.lyrics.value = detail.lyrics_text || "";

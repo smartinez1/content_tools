@@ -183,6 +183,25 @@ class Song:
     def master(self) -> Path | None:
         return self._existing("master")
 
+    def _master_stamp(self) -> str | None:
+        m = self.master
+        if not m:
+            return None
+        st = m.stat()
+        return f"{m.name}|{st.st_size}|{st.st_mtime_ns}"
+
+    @property
+    def analysis(self) -> dict | None:
+        """Tempo / key / length of the master, when computed and the master has not changed since."""
+        a = self.data.get("analysis")
+        if isinstance(a, dict) and a.get("stamp") and a.get("stamp") == self._master_stamp():
+            return {k: v for k, v in a.items() if k != "stamp"}
+        return None
+
+    def set_analysis(self, result: dict) -> None:
+        self.data["analysis"] = {**result, "stamp": self._master_stamp()}
+        self.save()
+
     @property
     def lyrics(self) -> Path | None:
         return self._existing("lyrics")
@@ -369,6 +388,7 @@ class Song:
             "name": self.name,
             "release_text": self.data.get("release_text"),
             "master": bool(self.master),
+            "analysis": self.analysis,
             "lyrics": bool(self.lyrics),
             "timings": bool(self.timings),
             "compose": {f: bool(self.compose(f)) for f in FORMAT_IDS},

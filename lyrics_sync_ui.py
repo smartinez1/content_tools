@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import audio_analysis
 import editor
 import library
 from lyrics_sync import (
@@ -1635,7 +1636,7 @@ def _edit_candidates(song: library.Song) -> list[Path]:
 
 
 EDIT_KEYS = ("start", "end", "cx", "cy", "zoom", "region", "framing", "fit_y", "audio", "fade_in", "fade_out",
-             "lyrics_nudge")
+             "lyrics_nudge", "beat_lock", "beat_grid")
 
 
 def _edit_video(owner: library.Song, src: Path, create: bool = False) -> dict | None:
@@ -1714,6 +1715,37 @@ def edit_sources(song: str | None = None):
         "output": _rel(owner.edits_dir),
         "out": {"width": editor.OUT_W, "height": editor.OUT_H, "fps": editor.OUT_FPS},
     }
+
+
+@app.get("/api/edit-beats")
+def edit_beats(song: str, path: str):
+    """The beat grid of a recording (steady grid when the tempo is steady), cached on disk."""
+    owner = song_or_404(song)
+    src = _edit_source(owner, path)
+    try:
+        return audio_analysis.beat_grid(src, data_dir() / "beats")
+    except Exception as e:  # no audio track, ffmpeg or librosa trouble
+        raise HTTPException(status_code=422, detail=f"Could not find the beat: {e}")
+
+
+_analysis_lock = threading.Lock()
+
+
+@app.get("/api/library/songs/{song_id}/analysis")
+def song_analysis(song_id: str, refresh: bool = False):
+    """Tempo, key and length of the song's master. Computed on first request, then kept in song.json."""
+    owner = song_or_404(song_id)
+    if not owner.master:
+        raise HTTPException(status_code=404, detail="This song has no master yet.")
+    with _analysis_lock:
+        cached = None if refresh else owner.analysis
+        if cached is None:
+            try:
+                cached = audio_analysis.analyse_track(owner.master)
+            except Exception as e:
+                raise HTTPException(status_code=422, detail=f"Could not analyse the master: {e}")
+            owner.set_analysis(cached)
+    return cached
 
 
 @app.get("/api/edit-video")
