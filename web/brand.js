@@ -10,7 +10,11 @@
     level: $("brandLevel"), levelVal: $("brandLevelVal"), levelLabel: $("brandLevelLabel"),
     reverb: $("brandReverb"), reverbVal: $("brandReverbVal"), tone: $("brandTone"),
     fade: $("brandFade"), fadeVal: $("brandFadeVal"), place: $("brandPlace"),
+    bpm: $("brandBpm"), match: $("brandMatch"), fx: $("brandFx"), fxSec: $("brandFxSec"), fxSecVal: $("brandFxSecVal"),
+    cardVideo: $("brandCardVideo"), cardStart: $("btnBrandCardStart"), cardEnd: $("btnBrandCardEnd"),
   };
+  const CHIPS = { start_in: $("brandStartIn"), start_out: $("brandStartOut"), end_in: $("brandEndIn"), end_out: $("brandEndOut") };
+  const fxChosen = { start_in: new Set(), start_out: new Set(), end_in: new Set(), end_out: new Set() };
   const song = () => (typeof currentSong !== "undefined" ? currentSong : null);
   const q = encodeURIComponent;
   let data = null;
@@ -28,13 +32,41 @@
     if (!s) return "";
     if (!s.key) return "This song has no master yet, so the tag is used as it is.";
     const move = s.shift ? `up ${s.shift} semitone${s.shift === 1 ? "" : "s"}` : "unchanged";
-    return `${s.key} → the tag sounds on ${s.target} (${move}).`;
+    const tempo = s.bpm && data.settings.match_tempo
+      ? (Math.abs(s.speed - 1) > 0.005 ? ` Tempo: song ${s.bpm} BPM, so the tag plays ${s.speed > 1 ? "faster" : "slower"} (×${s.speed.toFixed(2)}).` : ` Tempo: song ${s.bpm} BPM, the tag already fits.`)
+      : "";
+    return `${s.key} → the tag sounds on ${s.target} (${move}).${tempo}`;
   };
+
+  function renderChips() {
+    const settings = data.settings;
+    els.fxSec.value = settings.fx_seconds;
+    els.fxSecVal.textContent = Number(settings.fx_seconds).toFixed(1);
+    Object.entries(CHIPS).forEach(([key, row]) => {
+      fxChosen[key] = new Set(settings[key] || []);
+      row.replaceChildren(...data.transitions.map((t) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip" + (fxChosen[key].has(t.id) ? " on" : "");
+        chip.textContent = t.label;
+        chip.addEventListener("click", () => {
+          if (fxChosen[key].has(t.id)) fxChosen[key].delete(t.id); else fxChosen[key].add(t.id);
+          chip.classList.toggle("on", fxChosen[key].has(t.id));
+          saveSoon();
+        });
+        return chip;
+      }));
+    });
+  }
 
   function render() {
     const d = data;
+    els.fx.hidden = !(d.logo || d.tag);
+    if (d.transitions) renderChips();
     els.logo.textContent = d.logo ? `Logo card: ${d.logo} (the same picture as the Snippets end card).` : "No logo picture found, so no logo card is added.";
     els.tag.hidden = !d.tag;
+    els.cardStart.disabled = !(d.logo || d.tag);
+    els.cardEnd.disabled = !(d.logo || d.tag);
     els.drop.firstChild.textContent = d.tag ? "Replace the tag: drop a file here, " : "Drop the producer tag here (audio), ";
     if (!d.tag) { els.note2.textContent = "Without a tag only the logo cards are added to an edit."; return; }
     els.name.textContent = `${d.tag.name} · ${d.tag.seconds.toFixed(1)} s`;
@@ -55,6 +87,8 @@
     els.fade.value = s.fade_out;
     els.fadeVal.textContent = Number(s.fade_out).toFixed(1);
     els.place.value = s.placement;
+    els.bpm.value = s.tag_bpm;
+    els.match.checked = s.match_tempo;
     els.forSong.disabled = !song();
     els.songNote.textContent = keyText(d);
     els.note2.textContent = "Every edit gets the logo at the start and end and this tag, unless you switch them off in the Edit tab.";
@@ -74,6 +108,8 @@
       repitch: els.repitch.checked, closest: els.closest.checked, tag_note: els.tagNote.value,
       auto_level: els.auto.checked, level_db: Number(els.level.value), reverb: Number(els.reverb.value),
       tone_hz: Number(els.tone.value), fade_out: Number(els.fade.value), placement: els.place.value,
+      tag_bpm: Number(els.bpm.value) || 140, match_tempo: els.match.checked, fx_seconds: Number(els.fxSec.value),
+      start_in: [...fxChosen.start_in], start_out: [...fxChosen.start_out], end_in: [...fxChosen.end_in], end_out: [...fxChosen.end_out],
     };
   }
   function saveSoon() {
@@ -122,7 +158,25 @@
       await load();
       document.dispatchEvent(new CustomEvent("ct:brand"));
     });
-    [els.repitch, els.closest, els.tagNote, els.auto, els.tone, els.place].forEach((c) => c.addEventListener("change", saveSoon));
+    [els.repitch, els.closest, els.tagNote, els.auto, els.tone, els.place, els.bpm, els.match].forEach((c) => c.addEventListener("change", saveSoon));
+    els.fxSec.addEventListener("input", () => { els.fxSecVal.textContent = Number(els.fxSec.value).toFixed(1); });
+    els.fxSec.addEventListener("change", saveSoon);
+    const showCard = async (which, button) => {
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = "Rendering...";
+      try {
+        await new Promise((r) => setTimeout(r, 450)); // let a pending settings save land first
+        els.cardVideo.hidden = false;
+        els.cardVideo.src = `/api/brand/card-preview?which=${which}${song() ? `&song=${q(song())}` : ""}&_=${Date.now()}`;
+        await els.cardVideo.play().catch(() => {});
+      } finally {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    };
+    els.cardStart.addEventListener("click", () => showCard("start", els.cardStart));
+    els.cardEnd.addEventListener("click", () => showCard("end", els.cardEnd));
     [els.level, els.reverb, els.fade].forEach((c) => c.addEventListener("input", () => {
       els.levelVal.textContent = Number(els.level.value).toFixed(1);
       els.reverbVal.textContent = els.reverb.value;

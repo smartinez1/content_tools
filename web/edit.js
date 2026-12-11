@@ -276,7 +276,9 @@
         const s = b.song || {};
         const move = !b.settings.repitch ? "not repitched" : !s.key ? "no master, so not repitched"
           : s.shift ? `${s.key}: +${s.shift} semitones to ${s.target}` : `${s.key}: unchanged`;
-        parts.push(`Tag ${b.tag.name} on ${where} (${move}). Exports add the logo at the start and end.`);
+        const tempo = b.settings.match_tempo && s.bpm && Math.abs((s.speed || 1) - 1) > 0.005
+          ? `, tempo ×${s.speed.toFixed(2)} (${b.settings.tag_bpm} → ${s.bpm} BPM)` : "";
+        parts.push(`Tag ${b.tag.name} on ${where} (${move}${tempo}). Exports add the logo at the start and end.`);
         els.btnTagPlay.hidden = false;
       } else {
         parts.push("No producer tag yet: add one in the Songs tab (it works for every song).");

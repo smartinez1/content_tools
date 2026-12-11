@@ -9,15 +9,17 @@ The logo cards are the static logo picture (the Snippets end card) before and af
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-import cv2
+import numpy as np
 
 from lyrics_sync import YOUTUBE_AUDIO_ARGS, find_ffmpeg, video_encode_args
+from snippets import TRANSITIONS, apply_transitions, card_frame
 
 NOTES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".aif", ".aiff"}
@@ -34,8 +36,16 @@ DEFAULTS = {
     "tone_hz": 0,          # low-pass cutoff, 0 = off
     "fade_out": 0.3,       # seconds
     "placement": "start",  # start | end | both
+    "tag_bpm": 140.0,      # the tempo the signature was made at
+    "match_tempo": True,   # stretch it (pitch kept) to the song's tempo
+    # logo card effects (the Snippets transitions): how each card appears and goes away
+    "fx_seconds": 0.6,
+    "start_in": ["glitch", "fade"], "start_out": [],
+    "end_in": ["glitch"], "end_out": ["fade"],
 }
-LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0)}
+LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0),
+          "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
+FX_LISTS = ("start_in", "start_out", "end_in", "end_out")
 
 
 def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
@@ -44,7 +54,11 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     if raw.get("tag_note") in NOTES:
         out["tag_note"] = raw["tag_note"]
-    for key in ("repitch", "closest", "auto_level"):
+    for key in FX_LISTS:
+        if isinstance(raw.get(key), list):
+            chosen = set(raw[key])
+            out[key] = [t for t in TRANSITIONS if t in chosen]  # the Snippets order
+    for key in ("repitch", "closest", "auto_level", "match_tempo"):
         if key in raw:
             out[key] = bool(raw[key])
     if raw.get("placement") in PLACEMENTS:
@@ -83,6 +97,28 @@ def semitones(song_key: str | None, settings: dict) -> int:
     return shift
 
 
+def tempo_ratio(song_bpm: float | None, tag_bpm: float | None) -> float:
+    """How much faster the tag must play to sit on the song's tempo. Half and double time count as the
+    same tempo (a 70 BPM song is a 140 BPM song), so the stretch stays small."""
+    if not song_bpm or not tag_bpm:
+        return 1.0
+    nearest = min((song_bpm * k for k in (0.5, 1.0, 2.0)), key=lambda b: abs(math.log(b / tag_bpm)))
+    return nearest / tag_bpm
+
+
+def _atempo(factor: float) -> list[str]:
+    """``atempo`` stages for any factor (each stage only takes 0.5 to 2)."""
+    out = []
+    while factor > 2.0:
+        out.append("atempo=2.0")
+        factor /= 2.0
+    while factor < 0.5:
+        out.append("atempo=0.5")
+        factor *= 2.0
+    out.append(f"atempo={factor:.6f}")
+    return out
+
+
 # ---------------- loudness ----------------
 
 def measure_lufs(path: Path, start: float = 0.0, length: float | None = None) -> float | None:
@@ -107,13 +143,15 @@ def _duration(path: Path) -> float:
 
 # ---------------- the tag ----------------
 
-def _shape(settings: dict, shift: int) -> list[str]:
-    """Filters for pitch, tone and reverb (everything but the level, which needs a measurement)."""
+def _shape(settings: dict, shift: int, speed: float = 1.0) -> list[str]:
+    """Filters for pitch, tempo, tone and reverb (everything but the level, which needs a measurement).
+    ``speed`` > 1 plays the tag faster without changing its pitch."""
     f = [f"aresample={SR}", "aformat=channel_layouts=stereo"]
+    r = 2.0 ** (shift / 12.0)
     if shift:
-        r = 2.0 ** (shift / 12.0)
-        # pitch by resampling, then undo the speed change so the tag keeps its length
-        f += [f"asetrate={SR * r:.3f}", f"aresample={SR}", f"atempo={1 / r:.6f}"]
+        f += [f"asetrate={SR * r:.3f}", f"aresample={SR}"]  # pitch by resampling (this also changes the speed)
+    if shift or abs(speed - 1.0) > 0.005:
+        f += _atempo(speed / r)  # undo that speed change and apply the tempo match
     if settings.get("tone_hz"):
         f.append(f"lowpass=f={int(settings['tone_hz'])}")
     amount = float(settings.get("reverb", 0)) / 100.0
@@ -123,16 +161,18 @@ def _shape(settings: dict, shift: int) -> list[str]:
     return f
 
 
-def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, music_lufs: float | None) -> dict:
+def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, music_lufs: float | None,
+                song_bpm: float | None = None) -> dict:
     """Write the tag as it should sound for this song to ``out`` (stereo wav). Returns what was done."""
     settings = clean_settings(settings)
     shift = semitones(song_key, settings)
+    speed = tempo_ratio(song_bpm, settings["tag_bpm"]) if settings["match_tempo"] else 1.0
     work = Path(tempfile.mkdtemp(prefix="tag_"))
     shaped = work / "shaped.wav"
     ffmpeg = find_ffmpeg()
     try:
         subprocess.run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", str(tag), "-vn", "-af",
-                        ",".join(_shape(settings, shift)), str(shaped)], check=True, capture_output=True)
+                        ",".join(_shape(settings, shift, speed)), str(shaped)], check=True, capture_output=True)
         own = measure_lufs(shaped)
         if settings["auto_level"]:
             gain = music_lufs + settings["level_db"] - own if music_lufs is not None and own is not None else 0.0
@@ -150,7 +190,7 @@ def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, musi
                         "-ar", str(SR), "-ac", "2", str(out)], check=True, capture_output=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    return {"semitones": shift, "gain_db": round(gain, 1), "seconds": round(_duration(out), 2),
+    return {"semitones": shift, "speed": round(speed, 3), "gain_db": round(gain, 1), "seconds": round(_duration(out), 2),
             "target": target_note(song_key)}
 
 
@@ -160,31 +200,67 @@ def tag_info(tag: Path) -> dict:
 
 # ---------------- logo cards around a clip ----------------
 
-def write_card(png: Path, build, logo: Path | None, width: int, height: int, text: str) -> Path:
-    """Render a logo card (``build`` is ``snippets.build_end_card``) to a PNG."""
-    cv2.imwrite(str(png), build(width, height, logo, text))
-    return png
+def card_seconds(settings: dict, tag_len: float, tag_at: str, intro: bool, outro: bool,
+                 intro_min: float = 1.5, outro_min: float = 2.0) -> tuple[float, float]:
+    """How long each card lasts: long enough for the tag on it and for its effects."""
+    fx = float(settings["fx_seconds"])
+    on_start = tag_len > 0 and tag_at in ("start", "both")
+    on_end = tag_len > 0 and tag_at in ("end", "both")
+    d_in = max(intro_min, (tag_len + 0.3) if on_start else 0.0, fx * (bool(settings["start_in"]) + bool(settings["start_out"])) + 0.4)
+    d_out = max(outro_min, (tag_len + 0.3) if on_end else 0.0, fx * (bool(settings["end_in"]) + bool(settings["end_out"])) + 0.4)
+    return (d_in if intro else 0.0), (d_out if outro else 0.0)
+
+
+def render_card(out: Path, card: np.ndarray, *, fps: float, seconds: float, fx_in, fx_out, fx_seconds: float,
+                seed: int = 7) -> Path:
+    """The logo card as a silent video: grain and flicker like the Snippets end card, ``fx_in`` effects as
+    it appears (first ``fx_seconds``) and ``fx_out`` as it goes (last ``fx_seconds``)."""
+    h, w = card.shape[:2]
+    n = max(1, round(seconds * fps))
+    rng = np.random.default_rng(seed)
+    proc = subprocess.Popen(
+        [find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
+         "-r", f"{fps:g}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p",
+         str(out)], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        for i in range(n):
+            t = i / fps
+            frame = card_frame(card, rng)
+            if fx_in and t < fx_seconds:
+                frame = apply_transitions(frame, fx_in, 1.0 - t / fx_seconds, rng)
+            left = seconds - t
+            if fx_out and left < fx_seconds:
+                frame = apply_transitions(frame, fx_out, 1.0 - left / fx_seconds, rng)
+            proc.stdin.write(frame.tobytes())
+        proc.stdin.close()
+        err = proc.stderr.read().decode(errors="replace")
+        if proc.wait() != 0:
+            raise RuntimeError(f"Could not render the logo card: {err[-300:]}")
+    except BrokenPipeError:
+        raise RuntimeError(f"Could not render the logo card: {proc.stderr.read().decode(errors='replace')[-300:]}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if proc.stderr:
+            proc.stderr.close()
+    return out
 
 
 def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, seconds: float, has_audio: bool,
-              intro_png: Path | None, outro_png: Path | None, tag_wav: Path | None, tag_at: str = "start",
-              intro_min: float = 1.5, outro_min: float = 2.0) -> dict:
-    """``clip`` with a logo card before and/or after it, the tag sounding on the start and/or end card.
-    Re-encodes the whole video (the pieces would otherwise need identical stream parameters)."""
-    tag_len = _duration(tag_wav) if tag_wav else 0.0
+              intro_video: Path | None, outro_video: Path | None, d_in: float, d_out: float,
+              tag_wav: Path | None, tag_at: str = "start") -> None:
+    """``clip`` with the rendered logo cards before and/or after it, the tag sounding on the start and/or
+    end card. Re-encodes the whole video (the pieces would otherwise need identical stream parameters)."""
     on_start = bool(tag_wav) and tag_at in ("start", "both")
     on_end = bool(tag_wav) and tag_at in ("end", "both")
-    # a card lasts as long as the tag on it (plus a breath); the tag may spill onto a card-less side
-    d_in = max(intro_min, tag_len + 0.3) if on_start else intro_min
-    d_out = max(outro_min, tag_len + 0.3) if on_end else outro_min
     cmd = [find_ffmpeg(), "-hide_banner", "-v", "error", "-y"]
     n = 0
     parts: list[str] = []
     graph: list[str] = []
 
-    def add_card(png: Path, dur: float, with_tag: bool, fade: str) -> None:
+    def add_card(video: Path, dur: float, with_tag: bool) -> None:
         nonlocal n
-        cmd.extend(["-loop", "1", "-framerate", f"{fps:g}", "-t", f"{dur:.3f}", "-i", str(png)])
+        cmd.extend(["-i", str(video)])
         v = n
         n += 1
         if with_tag and tag_wav:
@@ -195,7 +271,7 @@ def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, sec
             a_src = f"[{n}:a]"
         n += 1
         i = len(parts)
-        graph.append(f"[{v}:v]fps={fps:g},scale={width}:{height},setsar=1,format=yuv420p,{fade}[v{i}]")
+        graph.append(f"[{v}:v]fps={fps:g},scale={width}:{height},setsar=1,format=yuv420p[v{i}]")
         graph.append(f"{a_src}aresample={SR},aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
         parts.append(f"[v{i}][a{i}]")
 
@@ -214,15 +290,14 @@ def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, sec
         graph.append(f"{a}aresample={SR},aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
         parts.append(f"[v{i}][a{i}]")
 
-    if intro_png:
-        add_card(intro_png, d_in, on_start, "fade=t=in:st=0:d=0.3")
+    if intro_video:
+        add_card(intro_video, d_in, on_start)
     add_main()
-    if outro_png:
-        add_card(outro_png, d_out, on_end, f"fade=t=out:st={max(0.0, d_out - 0.5):.3f}:d=0.5")
+    if outro_video:
+        add_card(outro_video, d_out, on_end)
     graph.append(f"{''.join(parts)}concat=n={len(parts)}:v=1:a=1[v][a]")
     cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]",
             *(video_encode_args("youtube") or []), *YOUTUBE_AUDIO_ARGS, "-movflags", "+faststart", str(out)]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"Adding the logo failed: {res.stderr[-300:]}")
-    return {"intro": d_in if intro_png else 0.0, "outro": d_out if outro_png else 0.0}

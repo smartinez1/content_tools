@@ -1794,8 +1794,10 @@ def _brand_for_song(owner: library.Song | None) -> dict:
     st = _brand_state()
     a = _song_analysis(owner) if owner is not None and owner.master else None
     key = (a or {}).get("key")
+    bpm = (a or {}).get("bpm")
+    speed = brand.tempo_ratio(bpm, st["settings"]["tag_bpm"]) if st["settings"]["match_tempo"] else 1.0
     return {"state": st, "key": key, "lufs": (a or {}).get("lufs"), "shift": brand.semitones(key, st["settings"]),
-            "target": brand.target_note(key)}
+            "target": brand.target_note(key), "bpm": bpm, "speed": speed}
 
 
 @app.get("/api/brand")
@@ -1809,7 +1811,9 @@ def get_brand(song: str | None = None):
         "tag": {**brand.tag_info(st["tag"]), "url": "/api/brand/tag-audio"} if st["tag"] else None,
         "settings": st["settings"],
         "notes": list(brand.NOTES),
-        "song": {"key": plan["key"], "target": plan["target"], "shift": plan["shift"], "lufs": plan["lufs"]} if owner else None,
+        "song": {"key": plan["key"], "target": plan["target"], "shift": plan["shift"], "lufs": plan["lufs"],
+                 "bpm": plan["bpm"], "speed": round(plan["speed"], 3)} if owner else None,
+        "transitions": [{"id": t, "label": TRANSITION_LABELS[t]} for t in TRANSITIONS],
     }
 
 
@@ -1860,7 +1864,7 @@ def put_brand_settings(payload: dict = Body(...)):
 def _tag_for_song(owner: library.Song | None, plan: dict, dest: Path, music_lufs: float | None = None) -> dict:
     st = plan["state"]
     return brand.process_tag(st["tag"], dest, st["settings"], plan["key"],
-                             music_lufs if music_lufs is not None else plan["lufs"])
+                             music_lufs if music_lufs is not None else plan["lufs"], plan["bpm"])
 
 
 @app.get("/api/brand/tag-audio")
@@ -1874,7 +1878,7 @@ def brand_tag_audio(song: str | None = None, processed: bool = False):
     owner = song_or_404(song) if song else None
     plan = _brand_for_song(owner)
     stamp = st["tag"].stat()
-    digest = hashlib.sha1(json.dumps([st["name"], stamp.st_mtime_ns, st["settings"], plan["key"], plan["lufs"]],
+    digest = hashlib.sha1(json.dumps([st["name"], stamp.st_mtime_ns, st["settings"], plan["key"], plan["lufs"], plan["bpm"]],
                                      sort_keys=True).encode()).hexdigest()[:16]
     out = brand_dir() / "preview" / f"{digest}.wav"
     if not out.is_file():
@@ -1885,6 +1889,51 @@ def brand_tag_audio(song: str | None = None, processed: bool = False):
         except (subprocess.CalledProcessError, RuntimeError) as e:
             raise HTTPException(status_code=422, detail=f"Could not process the tag: {e}")
     return FileResponse(out, media_type="audio/wav")
+
+
+@app.get("/api/brand/card-preview")
+def brand_card_preview(which: str = "start", song: str | None = None):
+    """A small clip of the start or end logo card with its effects (and the tag for ``song`` when it sounds there)."""
+    if which not in ("start", "end"):
+        raise HTTPException(status_code=400, detail="which must be start or end")
+    st = _brand_state()
+    logo = _logo()
+    if logo is None and not st["tag"]:
+        raise HTTPException(status_code=404, detail="No logo picture and no tag to show.")
+    owner = song_or_404(song) if song else None
+    plan = _brand_for_song(owner)
+    settings = st["settings"]
+    stamp = [which, st["name"], st["tag"].stat().st_mtime_ns if st["tag"] else 0, settings, plan["key"], plan["bpm"],
+             str(logo), logo.stat().st_mtime_ns if logo and logo.is_file() else 0, owner.data.get("release_text") if owner else ""]
+    digest = hashlib.sha1(json.dumps(stamp, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    out = brand_dir() / "preview" / f"card-{digest}.mp4"
+    if not out.is_file():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        for old_file in out.parent.glob("card-*.mp4"):
+            old_file.unlink(missing_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="brand_card_"))
+        try:
+            tag_wav = None
+            if st["tag"] and settings["placement"] in (which, "both"):
+                tag_wav = work / "tag.wav"
+                _tag_for_song(owner, plan, tag_wav)
+            tag_len = brand._duration(tag_wav) if tag_wav else 0.0
+            d_in, d_out = brand.card_seconds(settings, tag_len, settings["placement"], which == "start", which == "end")
+            w, h = 360, 640
+            intro, outro = _render_cards(settings, logo, (owner.data.get("release_text") if owner else "") or "", w, h, 30.0, d_in, d_out, work)
+            card, dur = (intro, d_in) if which == "start" else (outro, d_out)
+            cmd = [find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-i", str(card)]
+            cmd += ["-i", str(tag_wav)] if tag_wav else ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            cmd += ["-af", "apad"] if tag_wav else []
+            cmd += ["-map", "0:v", "-map", "1:a", "-t", f"{dur:.3f}", "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(out)]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise HTTPException(status_code=422, detail=f"Could not build the preview: {res.stderr[-200:]}")
+        except RuntimeError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return FileResponse(out, media_type="video/mp4")
 
 
 @app.get("/api/edit-video")
@@ -2138,11 +2187,27 @@ def _brand_plan(owner: library.Song, raw: dict) -> dict | None:
     return {"intro": intro, "outro": outro, "tag": want_tag}
 
 
+def _render_cards(settings: dict, logo: Path | None, text_end: str, w: int, h: int, fps: float, d_in: float, d_out: float,
+                  work: Path) -> tuple[Path | None, Path | None]:
+    """The start and end logo cards as silent videos, with the effects of the brand settings."""
+    cfps = min(30.0, fps)  # grain at 30 fps looks the same and renders twice as fast
+    fx = settings["fx_seconds"]
+    intro = outro = None
+    if d_in:
+        intro = brand.render_card(work / "intro.mp4", build_end_card(w, h, logo, ""), fps=cfps, seconds=d_in,
+                                  fx_in=settings["start_in"], fx_out=settings["start_out"], fx_seconds=fx)
+    if d_out:
+        outro = brand.render_card(work / "outro.mp4", build_end_card(w, h, logo, text_end), fps=cfps, seconds=d_out,
+                                  fx_in=settings["end_in"], fx_out=settings["end_out"], fx_seconds=fx, seed=11)
+    return intro, outro
+
+
 def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, work: Path, job: "Job") -> str:
     """Wrap the finished edit in ``scratch`` with the logo cards and the song's version of the tag."""
     job.message = "Adding the logo and the tag..."
     info = editor.probe(scratch)
     w, h = info["width"], info["height"]
+    settings = _brand_state()["settings"]
     tag_wav, note = None, ""
     if plan["tag"]:
         bp = _brand_for_song(owner)
@@ -2150,18 +2215,19 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
         tag_wav = work / "tag.wav"
         done = _tag_for_song(owner, bp, tag_wav, music)
         note = (f" Tag {done['semitones']:+d} semitones"
-                + (f" for {bp['key']}" if bp["key"] else "") + f", {done['gain_db']:+.1f} dB.")
-    logo = _logo()
-    text = owner.data.get("release_text") or ""
-    intro_png = brand.write_card(work / "intro.png", build_end_card, logo, w, h, "") if plan["intro"] else None
-    outro_png = brand.write_card(work / "outro.png", build_end_card, logo, w, h, text) if plan["outro"] else None
+                + (f" for {bp['key']}" if bp["key"] else "")
+                + (f", tempo x{done['speed']:.2f}" if abs(done["speed"] - 1) > 0.005 else "")
+                + f", {done['gain_db']:+.1f} dB.")
+    d_in, d_out = brand.card_seconds(settings, brand._duration(tag_wav) if tag_wav else 0.0, settings["placement"],
+                                     plan["intro"], plan["outro"])
+    intro, outro = _render_cards(settings, _logo(), owner.data.get("release_text") or "", w, h, info["fps"], d_in, d_out, work)
     wrapped = work / "wrapped.mp4"
-    cards = brand.wrap_clip(scratch, wrapped, width=w, height=h, fps=info["fps"], seconds=info["duration"],
-                            has_audio=info["has_audio"], intro_png=intro_png, outro_png=outro_png, tag_wav=tag_wav,
-                            tag_at=_brand_state()["settings"]["placement"])
+    brand.wrap_clip(scratch, wrapped, width=w, height=h, fps=info["fps"], seconds=info["duration"],
+                    has_audio=info["has_audio"], intro_video=intro, outro_video=outro, d_in=d_in, d_out=d_out,
+                    tag_wav=tag_wav, tag_at=settings["placement"])
     os.replace(wrapped, scratch)
-    result["seconds"] = result["seconds"] + cards["intro"] + cards["outro"]
-    result["brand"] = cards
+    result["seconds"] = result["seconds"] + d_in + d_out
+    result["brand"] = {"intro": d_in, "outro": d_out}
     return " With the logo" + (" and tag" if tag_wav else "") + "." + note
 
 

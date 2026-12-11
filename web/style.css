@@ -980,3 +980,5 @@ body.is-edit-video .lyric-only, body.is-edit-video #btnRealign { display: none !
 #studioStageSlot, #lookStageSlot, #stageBlock { display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; min-height: 0; }
 
 #editBeatGrid { width: auto; }
+
+.brand-card-video { width: 180px; max-width: 100%; border-radius: 6px; margin-top: 6px; background: #000; }

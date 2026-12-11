@@ -63,7 +63,40 @@ class TestKey(unittest.TestCase):
                          (100, brand.DEFAULTS["level_db"], "start", "C", False))
 
 
+class TestTempo(unittest.TestCase):
+    def test_ratio_treats_half_and_double_time_as_the_same_tempo(self):
+        self.assertAlmostEqual(brand.tempo_ratio(140, 140), 1.0)
+        self.assertAlmostEqual(brand.tempo_ratio(105, 140), 0.75)
+        self.assertAlmostEqual(brand.tempo_ratio(70, 140), 1.0)    # half time
+        self.assertAlmostEqual(brand.tempo_ratio(280, 140), 1.0)   # double time
+        self.assertAlmostEqual(brand.tempo_ratio(100, 140), 100 / 140)
+        self.assertEqual(brand.tempo_ratio(None, 140), 1.0)
+
+    def test_atempo_stages_stay_in_range(self):
+        for f in (0.3, 0.75, 1.0, 1.6, 3.0):
+            stages = brand._atempo(f)
+            vals = [float(x.split("=")[1]) for x in stages]
+            self.assertTrue(all(0.5 <= v <= 2.0 for v in vals))
+            self.assertAlmostEqual(float(np.prod(vals)), f, places=4)
+
+    def test_effect_lists_keep_only_known_transitions(self):
+        s = brand.clean_settings({"start_in": ["fade", "nope", "glitch"], "fx_seconds": 99})
+        self.assertEqual(s["start_in"], ["glitch", "fade"])  # the Snippets order
+        self.assertEqual(s["fx_seconds"], 1.5)
+
+
 class TestProcess(unittest.TestCase):
+    def test_tag_is_stretched_to_the_song_tempo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tag = make_tag(tmp / "tag.wav", seconds=2.0)
+            done = brand.process_tag(tag, tmp / "o.wav", {"tag_bpm": 140, "fade_out": 0}, "C major", None, song_bpm=105)
+            self.assertAlmostEqual(done["speed"], 0.75, places=2)
+            self.assertAlmostEqual(done["seconds"], 2.0 / 0.75, delta=0.15)  # slower, so longer
+            self.assertAlmostEqual(peak_hz(tmp / "o.wav"), 261.63, delta=6)  # the pitch stays
+            same = brand.process_tag(tag, tmp / "o2.wav", {"tag_bpm": 140, "match_tempo": False, "fade_out": 0}, None, None, song_bpm=105)
+            self.assertAlmostEqual(same["seconds"], 2.0, delta=0.1)
+
     def test_tag_is_repitched_to_the_key_and_set_against_the_music(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
