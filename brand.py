@@ -20,7 +20,7 @@ import numpy as np
 
 from lyrics_sync import video_encode_args
 from media import duration, fade_filters, find_ffmpeg, measure_lufs
-from snippets import TRANSITIONS, apply_transitions, card_frame
+from snippets import TRANSITIONS, card_frame_at
 
 NOTES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".aif", ".aiff"}
@@ -211,13 +211,7 @@ def render_card(out: Path, card: np.ndarray, *, fps: float, seconds: float, fx_i
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         for i in range(n):
-            t = i / fps
-            frame = card_frame(card, rng)
-            if fx_in and t < fx_seconds:
-                frame = apply_transitions(frame, fx_in, 1.0 - t / fx_seconds, rng)
-            left = seconds - t
-            if fx_out and left < fx_seconds:
-                frame = apply_transitions(frame, fx_out, 1.0 - left / fx_seconds, rng)
+            frame = card_frame_at(card, i / fps, seconds, fx_in, fx_out, fx_seconds, rng)
             proc.stdin.write(frame.tobytes())
         proc.stdin.close()
         err = proc.stderr.read().decode(errors="replace")

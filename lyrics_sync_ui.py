@@ -61,6 +61,7 @@ from snippets import (
     TRANSITIONS,
     SnippetConfig,
     build_end_card,
+    detect_beats,
     render_snippet,
     render_snippet_frame,
     sync_to_beats,
@@ -1195,6 +1196,14 @@ def _fmt_stamp(t: float) -> str:
     return f"{int(t // 60):02d}m{t % 60:05.2f}s"
 
 
+def _snippet_beats(payload: dict, video: Path, cfg: SnippetConfig):
+    """The beat grid snippets snap to: the one the Edit tab uses, following a tempo set by hand for the song."""
+    owner = lib().get(payload.get("song_name") or "")
+    a = (owner.analysis or {}) if owner else {}
+    hint = a["bpm"] if (a.get("override") or {}).get("bpm") else None
+    return detect_beats(video, cfg.start, cfg.end, hint, data_dir() / "beats")
+
+
 def _snippet_request(payload: dict) -> tuple[Path, SnippetConfig, float]:
     """Validate a snippet request up front, so problems come back as a precise 4xx message."""
     song = payload.get("song_name") or ""
@@ -1276,7 +1285,7 @@ def snippet_frame(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="time_sec must be a number")
     try:
         with _FX_FRAME_SLOTS:
-            frame = render_snippet_frame(video, t, cfg, _logo())
+            frame = render_snippet_frame(video, t, cfg, _logo(), beats=_snippet_beats(payload, video, cfg))
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
     ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 88])
@@ -1331,7 +1340,7 @@ def start_snippet(payload: dict = Body(...)):
     # does not need more.
     extra = {"max_width": 1920} if fmt != DEFAULT_FORMAT else {}
     out.parent.mkdir(parents=True, exist_ok=True)
-    return _snippet_job("snippet", song, video, cfg, out, fmt=fmt, **extra)
+    return _snippet_job("snippet", song, video, cfg, out, fmt=fmt, beats=_snippet_beats(payload, video, cfg), **extra)
 
 
 @app.post("/api/snippet-preview")
@@ -1340,13 +1349,15 @@ def start_snippet_preview(payload: dict = Body(...)):
     video, cfg, _ = _snippet_request(payload)
     prune_previews()
     # snap to the beat grid first: the window below must be measured on the final timeline
-    cfg = replace(sync_to_beats(video, cfg), beat_sync=False)
+    beats = _snippet_beats(payload, video, cfg)
+    cfg = replace(sync_to_beats(video, cfg, beats), beat_sync=False)
     lead = min(cfg.clip_duration, cfg.transition_duration + 1.0)
     window = (cfg.clip_duration - lead, cfg.total_duration)
     out = previews_dir() / f"{uuid.uuid4().hex[:10]}.mp4"
     return _snippet_job(
         "snippet-preview", payload["song_name"], video, cfg, out,
         window=window, max_width=540, preset="veryfast", crf=24,
+        beats=beats,
     )
 
 

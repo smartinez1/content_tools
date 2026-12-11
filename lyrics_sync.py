@@ -43,6 +43,7 @@ from media import (  # noqa: F401 (find_ffmpeg is re-exported for the other modu
     decode_mono,
     find_ffmpeg,
 )
+from media import duration as media_duration
 
 PROJECT_ROOT = Path(os.environ.get("LYRICS_PROJECT_ROOT", Path(__file__).resolve().parent.parent))
 LYRICS_DIR = PROJECT_ROOT / "lyrics"
@@ -678,25 +679,10 @@ def estimate_offset(reference: Path, other: Path, seconds: float = 60.0, max_lag
 
 
 def get_duration(video: Path) -> float:
-    try:
-        import av
-
-        with av.open(str(video)) as container:
-            if container.duration:
-                return float(container.duration) / av.time_base
-    except Exception:
-        pass
-    ffmpeg = find_ffmpeg()
-    output = subprocess.run(
-        [ffmpeg, "-hide_banner", "-i", str(video)],
-        capture_output=True,
-        text=True,
-    ).stderr
-    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", output)
-    if not match:
+    seconds = media_duration(video)
+    if not seconds:
         raise RuntimeError(f"Could not determine duration of {video}")
-    hours, minutes, seconds = match.groups()
-    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    return seconds
 
 
 def verify_ffmpeg_has_ass(ffmpeg_exe: str | None = None) -> bool:
