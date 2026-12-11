@@ -181,10 +181,20 @@
     return Math.abs(pts[lo] - t) <= Math.abs(pts[hi] - t) ? pts[lo] : pts[hi];
   }
   const stepSeconds = () => (locked() ? beatPeriod() * gridStep() : NUDGE);
+  // a fade that is on lasts at least one beat (a smaller value would round to "off")
   const snapFade = (v) => {
     const p = beatPeriod();
-    return locked() && p > 0 ? Math.round(clamp(v, 0, 10) / p) * p : v;
+    if (!locked() || !(p > 0) || !(v > 0)) return v;
+    return Math.min(10, Math.max(1, Math.round(v / p))) * p;
   };
+  function updateFadeUi() {
+    const p = beatPeriod();
+    const step = locked() && p > 0 ? round2(p) : 0.1; // the arrows move one beat at a time when locked
+    els.fadeIn.step = els.fadeOut.step = String(step);
+    const text = (v) => (v > 0 ? `${Number(v).toFixed(2)} s${p > 0 ? ` (${(v / p).toFixed(1)} beats)` : ""}` : "off");
+    els.fadeNote.textContent = `Fade in ${text(Number(els.fadeIn.value) || 0)} · out ${text(Number(els.fadeOut.value) || 0)}. ` +
+      "Picture and sound; whole beats while the beat is locked. Hear it with Preview.";
+  }
   const round2 = (v) => Math.round(v * 100) / 100;
   function snapFades() {
     for (const el of [els.fadeIn, els.fadeOut]) el.value = round2(snapFade(Number(el.value) || 0));
@@ -360,8 +370,9 @@
       ? `${len.toFixed(2)} s` + (p ? ` · ${(len / p).toFixed(len / p >= 10 ? 0 : 1)} beats (${(len / p / 4).toFixed(1)} bars)` : "")
       : "";
     stripCtl?.draw();
+    updateFadeUi();
   }
-  const changed = () => { drawCrop(); updateLength(); syncLookControls(); shotSoon(); saveSoon(); };
+  const changed = () => { updateFadeUi(); drawCrop(); updateLength(); syncLookControls(); shotSoon(); saveSoon(); };
 
   function setTime(which, value) {
     const d = duration() || Infinity;
