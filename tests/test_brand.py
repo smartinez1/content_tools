@@ -19,6 +19,7 @@ import brand
 import editor
 import library
 import media
+import routes_brand
 from lyrics_sync import find_ffmpeg
 
 try:
@@ -157,7 +158,7 @@ class TestApi(unittest.TestCase):
     def test_processed_tag_for_a_song_follows_its_key(self):
         self.upload()
         a = {"bpm": 100, "key": "D major", "duration": 3, "lufs": -14.0}
-        with mock.patch.object(lyrics_sync_ui, "_song_analysis", return_value=a):
+        with mock.patch.object(routes_brand, "_song_analysis", return_value=a):
             d = self.client.get("/api/brand", params={"song": "song"}).json()
             self.assertEqual((d["song"]["key"], d["song"]["shift"]), ("D major", 2))
             r = self.client.get("/api/brand/tag-audio", params={"song": "song", "processed": "true"})
@@ -181,7 +182,7 @@ class TestApi(unittest.TestCase):
         self.upload()
         a = {"bpm": 100, "key": "C major", "duration": 3, "lufs": -14.0}
         with mock.patch.object(lyrics_sync_ui, "LOGO_FILE", self.logo), \
-                mock.patch.object(lyrics_sync_ui, "_song_analysis", return_value=a):
+                mock.patch.object(routes_brand, "_song_analysis", return_value=a):
             job, out = self._export({})
             self.assertEqual(job["status"], "completed", job.get("message"))
             self.assertIn("With the logo and tag", job["message"])

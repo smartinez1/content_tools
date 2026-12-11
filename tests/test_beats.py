@@ -14,6 +14,7 @@ from helpers import add_song, make_video, use_project
 
 import audio_analysis
 import library
+import routes_edit
 from lyrics_sync import find_ffmpeg
 
 try:
@@ -139,7 +140,7 @@ class TestApi(unittest.TestCase):
         make_video(self.song.footage_dir / "take.mp4", "108x192", seconds=2)
         d = self.client.get("/api/edit-sources", params={"song": "song"}).json()
         self.assertEqual(d["edit_schema"], editor.EDIT_DEFAULTS)
-        self.assertEqual(lyrics_sync_ui.EDIT_KEYS, editor.EDIT_KEYS)
+        self.assertEqual(routes_edit.EDIT_KEYS, editor.EDIT_KEYS)
         # every key the page can save is kept, nothing else leaks into the video's edit block
         body = {k: v for k, v in editor.EDIT_DEFAULTS.items() if v is not None}
         body.update(beat_lock=False, brand_tag=False, bogus=1)
