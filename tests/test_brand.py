@@ -17,6 +17,7 @@ from helpers import add_song, make_video, use_project
 
 import brand
 import editor
+import library
 from lyrics_sync import find_ffmpeg
 
 try:
@@ -183,8 +184,8 @@ class TestApi(unittest.TestCase):
             job, out = self._export({})
             self.assertEqual(job["status"], "completed", job.get("message"))
             self.assertIn("With the logo and tag", job["message"])
-            # 2 s of clip + a 1.5 s start card (the 1 s tag fits) + a 2 s end card
-            self.assertAlmostEqual(editor.probe(out)["duration"], 2 + 1.5 + 2, delta=0.4)
+            # 2 s of clip + a 2 s start card + a 2 s end card, each blending 0.8 s into the clip
+            self.assertAlmostEqual(editor.probe(out)["duration"], 2 + 2 + 2 - 2 * 0.8, delta=0.4)
             self.assertTrue(editor.probe(out)["has_audio"])
             # switched off per video: just the clip
             job, out = self._export({"brand_logo_in": False, "brand_logo_out": False, "brand_tag": False})
@@ -196,11 +197,51 @@ class TestApi(unittest.TestCase):
         self.assertNotIn("logo", job["message"])
         self.assertAlmostEqual(editor.probe(out)["duration"], 2, delta=0.4)
 
+    def test_a_hard_cut_joins_by_copying_and_a_blend_overlaps(self):
+        from snippets import build_end_card
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            clip = make_video(tmp / "c.mp4", "108x192", seconds=3, rate=21)
+            # the clip as the edit export makes it: youtube-profile h264 + 48 kHz stereo aac
+            enc = tmp / "clip.mp4"
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-i", str(clip), *brand.video_encode_args("youtube"),
+                            "-c:a", "aac", "-ar", "48000", "-ac", "2", str(enc)], check=True)
+            card = build_end_card(108, 192, self.logo, "")
+            kw = dict(fps=21, fx_seconds=0.4, fx_in=["fade"], fx_out=[])
+            intro = brand.render_card(tmp / "i.mp4", card, seconds=1.5, **kw)
+            outro = brand.render_card(tmp / "o.mp4", card, seconds=1.5, **{**kw, "fx_in": [], "fx_out": ["fade"]})
+            common = dict(width=108, height=192, fps=21, seconds=3, intro_video=intro, outro_video=outro)
+            self.assertEqual(brand.wrap_clip(enc, tmp / "cut.mp4", blend=0, **common), "copy")
+            self.assertAlmostEqual(editor.probe(tmp / "cut.mp4")["duration"], 6.0, delta=0.2)
+            self.assertEqual(brand.wrap_clip(enc, tmp / "blend.mp4", blend=0.6, **common), "re-encode")
+            self.assertAlmostEqual(editor.probe(tmp / "blend.mp4")["duration"], 6.0 - 1.2, delta=0.25)
+            for f in ("cut.mp4", "blend.mp4"):  # both decode cleanly end to end
+                r = subprocess.run([find_ffmpeg(), "-v", "error", "-i", str(tmp / f), "-f", "null", "-"], capture_output=True, text=True)
+                self.assertEqual(r.stderr.strip(), "", f)
+
+    def test_tempo_and_key_can_be_set_by_hand(self):
+        a = {"bpm": 108.0, "key": "D minor", "duration": 3, "lufs": -14.0, "key_confidence": 0.5}
+        song = library.Song(self.song.folder)
+        song.set_analysis({k: v for k, v in a.items()})
+        r = self.client.put("/api/library/songs/song/analysis", json={"bpm": 140, "key": "A minor"})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()
+        self.assertEqual((d["bpm"], d["key"], d["bpm_detected"], d["key_detected"]), (140, "A minor", 108.0, "D minor"))
+        self.assertEqual(d["override"], {"bpm": True, "key": True})
+        self.upload()
+        brand_info = self.client.get("/api/brand", params={"song": "song"}).json()["song"]
+        self.assertEqual((brand_info["key"], brand_info["bpm"], brand_info["speed"], brand_info["shift"]), ("A minor", 140, 1.0, 0))
+        self.assertEqual(self.client.put("/api/library/songs/song/analysis", json={"bpm": 5}).status_code, 400)
+        self.assertEqual(self.client.put("/api/library/songs/song/analysis", json={"key": "H minor"}).status_code, 400)
+        d = self.client.put("/api/library/songs/song/analysis", json={"bpm": None, "key": None}).json()
+        self.assertEqual((d["bpm"], d["key"], d["override"]), (108.0, "D minor", {"bpm": False, "key": False}))
+
     def test_logo_only(self):
         with mock.patch.object(lyrics_sync_ui, "LOGO_FILE", self.logo):
             job, out = self._export({"brand_logo_out": False})
             self.assertEqual(job["status"], "completed", job.get("message"))
-            self.assertAlmostEqual(editor.probe(out)["duration"], 2 + 1.5, delta=0.4)
+            self.assertAlmostEqual(editor.probe(out)["duration"], 2 + 2 - 0.8, delta=0.4)
 
 
 if __name__ == "__main__":

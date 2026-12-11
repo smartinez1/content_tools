@@ -192,11 +192,34 @@ class Song:
 
     @property
     def analysis(self) -> dict | None:
-        """Tempo / key / length of the master, when computed and the master has not changed since."""
+        """Tempo / key / length of the master, when computed and the master has not changed since. ``bpm`` and
+        ``key`` are what to use: the hand-corrected value when there is one, else the detected one."""
         a = self.data.get("analysis")
         if isinstance(a, dict) and a.get("stamp") and a.get("stamp") == self._master_stamp():
-            return {k: v for k, v in a.items() if k != "stamp"}
+            out = {k: v for k, v in a.items() if k != "stamp"}
+            ov = self.data.get("analysis_override") or {}
+            out["bpm_detected"], out["key_detected"] = out.get("bpm"), out.get("key")
+            for k in ("bpm", "key"):
+                if ov.get(k):
+                    out[k] = ov[k]
+            out["override"] = {"bpm": bool(ov.get("bpm")), "key": bool(ov.get("key"))}
+            return out
         return None
+
+    def set_override(self, **values) -> None:
+        """Hand-correct the tempo / key (``None`` clears one); kept when the master is analysed again."""
+        ov = dict(self.data.get("analysis_override") or {})
+        for k in ("bpm", "key"):
+            if k in values:
+                if values[k] is None:
+                    ov.pop(k, None)
+                else:
+                    ov[k] = values[k]
+        if ov:
+            self.data["analysis_override"] = ov
+        else:
+            self.data.pop("analysis_override", None)
+        self.save()
 
     def set_analysis(self, result: dict) -> None:
         self.data["analysis"] = {**result, "stamp": self._master_stamp()}

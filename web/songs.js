@@ -31,16 +31,51 @@
   window.currentVideoId = () => (typeof currentVideo !== "undefined" ? currentVideo : null);
   const q = encodeURIComponent;
 
-  // tempo, key and length of the master: from the library when already computed, else asked for
+  // tempo, key and length of the master: computed once, and editable (the detection is a guess)
+  const KEYS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"].flatMap((n) => [`${n} major`, `${n} minor`]);
   async function showAnalysis(detail) {
-    const line = el("div", { className: "lines-meta", textContent: "analysing the master..." });
-    els.master.append(line);
-    const text = (a) => ["Tempo:", a.bpm ? `${a.bpm} BPM` : "unclear", a.key, a.duration ? `${Math.floor(a.duration / 60)}:${String(Math.round(a.duration % 60)).padStart(2, "0")}` : null,
-      a.loudness_db != null ? `${a.loudness_db} dBFS` : null].filter(Boolean).join(" · ");
+    const box = el("div", { className: "analysis-box" });
+    const note = el("div", { className: "lines-meta", textContent: "analysing the master..." });
+    box.append(note);
+    els.master.append(box);
+    const mmss = (d) => `${Math.floor(d / 60)}:${String(Math.round(d % 60)).padStart(2, "0")}`;
+    let a;
     try {
-      const a = detail.analysis || (await api(`/api/library/songs/${q(detail.id)}/analysis`));
-      line.textContent = text(a);
-    } catch (_) { line.textContent = ""; }
+      a = detail.analysis || (await api(`/api/library/songs/${q(detail.id)}/analysis`));
+    } catch (_) { note.textContent = ""; return; }
+    const save = async (body) => {
+      try {
+        a = await api(`/api/library/songs/${q(detail.id)}/analysis`, { method: "PUT", body });
+        draw();
+        document.dispatchEvent(new CustomEvent("ct:analysis"));
+      } catch (e) { note.textContent = e.message; }
+    };
+    function draw() {
+      const bpm = el("input", { type: "number", className: "text-input analysis-bpm", min: 30, max: 300, step: 0.1, value: a.bpm ?? "" });
+      bpm.addEventListener("change", () => save({ bpm: bpm.value === "" ? null : Number(bpm.value) }));
+      const half = btn("½", "Half the tempo (the detection is often double or half)", () => a.bpm && save({ bpm: Math.round(a.bpm / 2 * 10) / 10 }));
+      const twice = btn("×2", "Double the tempo", () => a.bpm && save({ bpm: Math.round(a.bpm * 2 * 10) / 10 }));
+      const key = el("select", { className: "text-input" });
+      key.append(new Option("(unknown)", ""));
+      KEYS.forEach((k) => key.append(new Option(k, k)));
+      key.value = a.key || "";
+      key.addEventListener("change", () => save({ key: key.value || null }));
+      const detected = [
+        a.override?.bpm ? `detected ${a.bpm_detected ?? "?"} BPM` : null,
+        a.override?.key ? `detected ${a.key_detected ?? "?"}` : null,
+        !a.override?.key && a.key_confidence != null && a.key_confidence < 0.7 ? "key is a rough guess" : null,
+      ].filter(Boolean).join(" · ");
+      const reset = btn("Use the detected values", "Forget the hand-set tempo and key", () => save({ bpm: null, key: null }));
+      reset.hidden = !(a.override?.bpm || a.override?.key);
+      box.replaceChildren(
+        el("div", { className: "analysis-row" }, el("span", { textContent: "Tempo" }), bpm, el("span", { textContent: "BPM" }), half, twice,
+          el("span", { textContent: "Key" }), key,
+          el("span", { className: "lines-meta", textContent: [a.duration ? mmss(a.duration) : null, a.lufs != null ? `${a.lufs.toFixed(1)} LUFS` : null].filter(Boolean).join(" · ") })),
+        el("div", { className: "lines-meta", textContent: detected ? `Edited by hand (${detected}).` : "Detected from the master; correct it if it is wrong. The producer tag and the Edit tab use these values." }),
+        reset
+      );
+    }
+    draw();
   }
 
   function el(tag, props = {}, ...kids) {

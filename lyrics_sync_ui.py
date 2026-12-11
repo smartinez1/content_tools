@@ -1742,11 +1742,12 @@ def _song_analysis(owner: library.Song, refresh: bool = False) -> dict | None:
         cached = None if refresh else owner.analysis
         if cached is None or "lufs" not in cached:
             try:
-                cached = audio_analysis.analyse_track(owner.master)
+                fresh = audio_analysis.analyse_track(owner.master)
             except Exception as e:
                 raise HTTPException(status_code=422, detail=f"Could not analyse the master: {e}")
-            cached["lufs"] = brand.measure_lufs(owner.master)
-            owner.set_analysis(cached)
+            fresh["lufs"] = brand.measure_lufs(owner.master)
+            owner.set_analysis(fresh)
+            cached = owner.analysis
     return cached
 
 
@@ -1757,6 +1758,32 @@ def song_analysis(song_id: str, refresh: bool = False):
     if not owner.master:
         raise HTTPException(status_code=404, detail="This song has no master yet.")
     return _song_analysis(owner, refresh)
+
+
+@app.put("/api/library/songs/{song_id}/analysis")
+def set_song_analysis(song_id: str, payload: dict = Body(...)):
+    """Correct the detected tempo and/or key by hand (``null`` goes back to the detected value)."""
+    owner = song_or_404(song_id)
+    if not owner.master:
+        raise HTTPException(status_code=404, detail="This song has no master yet.")
+    _song_analysis(owner)
+    changes = {}
+    if "bpm" in payload:
+        v = payload["bpm"]
+        try:
+            v = None if v in (None, "") else round(float(v), 2)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="bpm must be a number")
+        if v is not None and not 30 <= v <= 300:
+            raise HTTPException(status_code=400, detail="bpm must be between 30 and 300")
+        changes["bpm"] = v
+    if "key" in payload:
+        v = payload["key"] or None
+        if v is not None and not re.match(r"^([A-G]#?) (major|minor)$", str(v)):
+            raise HTTPException(status_code=400, detail='key looks like "G major" or "E minor"')
+        changes["key"] = v
+    owner.set_override(**changes)
+    return owner.analysis
 
 
 # ---- producer tag + logo (one tag for every song) ----
@@ -1919,16 +1946,9 @@ def brand_card_preview(which: str = "start", song: str | None = None):
                 _tag_for_song(owner, plan, tag_wav)
             tag_len = brand._duration(tag_wav) if tag_wav else 0.0
             d_in, d_out = brand.card_seconds(settings, tag_len, settings["placement"], which == "start", which == "end")
-            w, h = 360, 640
-            intro, outro = _render_cards(settings, logo, (owner.data.get("release_text") if owner else "") or "", w, h, 30.0, d_in, d_out, work)
-            card, dur = (intro, d_in) if which == "start" else (outro, d_out)
-            cmd = [find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-i", str(card)]
-            cmd += ["-i", str(tag_wav)] if tag_wav else ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
-            cmd += ["-af", "apad"] if tag_wav else []
-            cmd += ["-map", "0:v", "-map", "1:a", "-t", f"{dur:.3f}", "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(out)]
-            res = subprocess.run(cmd, capture_output=True, text=True)
-            if res.returncode != 0:
-                raise HTTPException(status_code=422, detail=f"Could not build the preview: {res.stderr[-200:]}")
+            intro, outro = _render_cards(settings, logo, (owner.data.get("release_text") if owner else "") or "",
+                                         360, 640, 30.0, d_in, d_out, work, tag_wav)
+            os.replace(intro if which == "start" else outro, out)
         except RuntimeError as e:
             raise HTTPException(status_code=422, detail=str(e))
         finally:
@@ -2188,23 +2208,26 @@ def _brand_plan(owner: library.Song, raw: dict) -> dict | None:
 
 
 def _render_cards(settings: dict, logo: Path | None, text_end: str, w: int, h: int, fps: float, d_in: float, d_out: float,
-                  work: Path) -> tuple[Path | None, Path | None]:
-    """The start and end logo cards as silent videos, with the effects of the brand settings."""
-    cfps = min(30.0, fps)  # grain at 30 fps looks the same and renders twice as fast
+                  work: Path, tag_wav: Path | None = None) -> tuple[Path | None, Path | None]:
+    """The start and end logo cards as finished pieces (picture, effects and the tag where it plays)."""
     fx = settings["fx_seconds"]
+    place = settings["placement"]
     intro = outro = None
     if d_in:
-        intro = brand.render_card(work / "intro.mp4", build_end_card(w, h, logo, ""), fps=cfps, seconds=d_in,
-                                  fx_in=settings["start_in"], fx_out=settings["start_out"], fx_seconds=fx)
+        intro = brand.render_card(work / "intro.mp4", build_end_card(w, h, logo, ""), fps=fps, seconds=d_in,
+                                  fx_in=settings["start_in"], fx_out=settings["start_out"], fx_seconds=fx,
+                                  audio=tag_wav if place in ("start", "both") else None)
     if d_out:
-        outro = brand.render_card(work / "outro.mp4", build_end_card(w, h, logo, text_end), fps=cfps, seconds=d_out,
-                                  fx_in=settings["end_in"], fx_out=settings["end_out"], fx_seconds=fx, seed=11)
+        outro = brand.render_card(work / "outro.mp4", build_end_card(w, h, logo, text_end), fps=fps, seconds=d_out,
+                                  fx_in=settings["end_in"], fx_out=settings["end_out"], fx_seconds=fx, seed=11,
+                                  audio=tag_wav if place in ("end", "both") else None)
     return intro, outro
 
 
 def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, work: Path, job: "Job") -> str:
     """Wrap the finished edit in ``scratch`` with the logo cards and the song's version of the tag."""
-    job.message = "Adding the logo and the tag..."
+    job.progress = 95.0
+    job.message = "Preparing the tag..."
     info = editor.probe(scratch)
     w, h = info["width"], info["height"]
     settings = _brand_state()["settings"]
@@ -2220,13 +2243,18 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
                 + f", {done['gain_db']:+.1f} dB.")
     d_in, d_out = brand.card_seconds(settings, brand._duration(tag_wav) if tag_wav else 0.0, settings["placement"],
                                      plan["intro"], plan["outro"])
-    intro, outro = _render_cards(settings, _logo(), owner.data.get("release_text") or "", w, h, info["fps"], d_in, d_out, work)
+    job.progress = 96.0
+    job.message = "Rendering the logo cards..."
+    intro, outro = _render_cards(settings, _logo(), owner.data.get("release_text") or "", w, h, info["fps"], d_in, d_out,
+                                 work, tag_wav)
+    job.progress = 98.0
+    job.message = "Joining the logo cards to the clip..."
     wrapped = work / "wrapped.mp4"
     brand.wrap_clip(scratch, wrapped, width=w, height=h, fps=info["fps"], seconds=info["duration"],
-                    has_audio=info["has_audio"], intro_video=intro, outro_video=outro, d_in=d_in, d_out=d_out,
-                    tag_wav=tag_wav, tag_at=settings["placement"])
+                    intro_video=intro, outro_video=outro, blend=settings["blend_seconds"])
     os.replace(wrapped, scratch)
-    result["seconds"] = result["seconds"] + d_in + d_out
+    joins = bool(d_in) + bool(d_out)
+    result["seconds"] = result["seconds"] + d_in + d_out - settings["blend_seconds"] * joins
     result["brand"] = {"intro": d_in, "outro": d_out}
     return " With the logo" + (" and tag" if tag_wav else "") + "." + note
 
@@ -2250,6 +2278,12 @@ def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job: "Job", s
             job.message = f"{message} {job.progress:.0f}%"
 
         run_s = {**s, "start": s["start"] if start is None else start}
+        if brand_plan and not preview and _brand_state()["settings"]["blend_seconds"] > 0:
+            # a logo card blends into / out of the clip, which replaces the clip's own fade on that side
+            if brand_plan["intro"]:
+                run_s["fade_in"] = 0.0
+            if brand_plan["outro"]:
+                run_s["fade_out"] = 0.0
         run_s["end"] = run_s["start"] + (length if length is not None else s["end"] - s["start"])
         result = editor.export(
             src, scratch, run_s, info,

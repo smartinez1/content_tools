@@ -193,7 +193,7 @@
     els.fadeIn.step = els.fadeOut.step = String(step);
     const text = (v) => (v > 0 ? `${Number(v).toFixed(2)} s${p > 0 ? ` (${(v / p).toFixed(1)} beats)` : ""}` : "off");
     els.fadeNote.textContent = `Fade in ${text(Number(els.fadeIn.value) || 0)} · out ${text(Number(els.fadeOut.value) || 0)}. ` +
-      "Picture and sound; whole beats while the beat is locked. Hear it with Preview.";
+      "Picture and sound; whole beats while the beat is locked. A logo card blends into the clip instead (Songs tab). Hear it with Preview.";
   }
   const round2 = (v) => Math.round(v * 100) / 100;
   function snapFades() {
@@ -291,12 +291,13 @@
     const name = song();
     if (!name || !data?.master) return;
     els.songMeta.textContent = "analysing the song...";
+    document.addEventListener("ct:analysis", () => { if (window.ctActiveTab === "edit") loadSongMeta(); }, { once: true });
     try {
       const r = await fetch(`/api/library/songs/${encodeURIComponent(name)}/analysis`);
       if (!r.ok) throw new Error();
       const a = await r.json();
       if (song() !== name) return;
-      els.songMeta.textContent = [a.bpm ? `Song ${a.bpm} BPM` : "Song tempo unclear", a.key, a.duration ? fmt(a.duration).replace(/\.\d+$/, "") : null]
+      els.songMeta.textContent = [a.bpm ? `Song ${a.bpm} BPM` : "Song tempo unclear", a.key ? `${a.key}${a.override?.key ? " (edited)" : ""}` : "key unknown", a.duration ? fmt(a.duration).replace(/\.\d+$/, "") : null]
         .filter(Boolean).join(" · ");
     } catch (_) { els.songMeta.textContent = ""; }
   }

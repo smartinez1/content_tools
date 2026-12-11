@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from lyrics_sync import YOUTUBE_AUDIO_ARGS, find_ffmpeg, video_encode_args
+from lyrics_sync import find_ffmpeg, video_encode_args
 from snippets import TRANSITIONS, apply_transitions, card_frame
 
 NOTES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -34,16 +34,18 @@ DEFAULTS = {
     "level_db": -3.0,      # tag loudness relative to the music (auto_level) / plain gain (otherwise)
     "reverb": 0,           # 0-100 %
     "tone_hz": 0,          # low-pass cutoff, 0 = off
-    "fade_out": 0.3,       # seconds
+    "fade_in": 0.15,       # seconds, a soft attack
+    "fade_out": 0.6,       # seconds
     "placement": "start",  # start | end | both
     "tag_bpm": 140.0,      # the tempo the signature was made at
     "match_tempo": True,   # stretch it (pitch kept) to the song's tempo
-    # logo card effects (the Snippets transitions): how each card appears and goes away
-    "fx_seconds": 0.6,
-    "start_in": ["glitch", "fade"], "start_out": [],
-    "end_in": ["glitch"], "end_out": ["fade"],
+    # logo card effects (the Snippets transitions): how each card appears and goes away. Gentle by default.
+    "fx_seconds": 0.8,
+    "start_in": ["fade"], "start_out": [],
+    "end_in": [], "end_out": ["fade"],
+    "blend_seconds": 0.8,  # the cards cross-fade with the clip (picture and sound); 0 = hard cut
 }
-LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0),
+LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0), "fade_in": (0.0, 2.0), "blend_seconds": (0.0, 2.0),
           "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
 FX_LISTS = ("start_in", "start_out", "end_in", "end_out")
 
@@ -181,6 +183,9 @@ def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, musi
         gain = min(18.0, max(-30.0, gain))
         dur = _duration(shaped)
         chain = [f"volume={gain:.2f}dB"]
+        fin = min(settings["fade_in"], dur / 2)
+        if fin > 0:
+            chain.append(f"afade=t=in:st=0:d={fin:.3f}")
         fade = min(settings["fade_out"], dur)
         if fade > 0:
             chain.append(f"afade=t=out:st={max(0.0, dur - fade):.3f}:d={fade:.3f}")
@@ -202,26 +207,35 @@ def tag_info(tag: Path) -> dict:
 
 def card_seconds(settings: dict, tag_len: float, tag_at: str, intro: bool, outro: bool,
                  intro_min: float = 1.5, outro_min: float = 2.0) -> tuple[float, float]:
-    """How long each card lasts: long enough for the tag on it and for its effects."""
+    """How long each card lasts: long enough for its effects, the blend into the clip and the tag on it
+    (the tag may end halfway through the blend, so it fades into the song)."""
     fx = float(settings["fx_seconds"])
+    blend = float(settings["blend_seconds"])
     on_start = tag_len > 0 and tag_at in ("start", "both")
     on_end = tag_len > 0 and tag_at in ("end", "both")
-    d_in = max(intro_min, (tag_len + 0.3) if on_start else 0.0, fx * (bool(settings["start_in"]) + bool(settings["start_out"])) + 0.4)
-    d_out = max(outro_min, (tag_len + 0.3) if on_end else 0.0, fx * (bool(settings["end_in"]) + bool(settings["end_out"])) + 0.4)
+    d_in = max(intro_min, (tag_len + blend / 2) if on_start else 0.0,
+               fx * (bool(settings["start_in"]) + bool(settings["start_out"])) + blend + 0.4)
+    d_out = max(outro_min, (tag_len + blend / 2) if on_end else 0.0,
+                fx * (bool(settings["end_in"]) + bool(settings["end_out"])) + blend + 0.4)
     return (d_in if intro else 0.0), (d_out if outro else 0.0)
 
 
 def render_card(out: Path, card: np.ndarray, *, fps: float, seconds: float, fx_in, fx_out, fx_seconds: float,
-                seed: int = 7) -> Path:
-    """The logo card as a silent video: grain and flicker like the Snippets end card, ``fx_in`` effects as
-    it appears (first ``fx_seconds``) and ``fx_out`` as it goes (last ``fx_seconds``)."""
+                audio: Path | None = None, seed: int = 7) -> Path:
+    """The logo card as a finished mp4 piece (picture + sound): grain and flicker like the Snippets end card,
+    ``fx_in`` effects as it appears (first ``fx_seconds``), ``fx_out`` as it goes (last ``fx_seconds``), the
+    ``audio`` file (the tag) from the start or silence. Encoded like an edit export so it can be joined to one
+    without re-encoding that."""
     h, w = card.shape[:2]
     n = max(1, round(seconds * fps))
     rng = np.random.default_rng(seed)
-    proc = subprocess.Popen(
-        [find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
-         "-r", f"{fps:g}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p",
-         str(out)], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    cmd = [find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
+           "-r", f"{fps:g}", "-i", "-"]
+    cmd += ["-i", str(audio)] if audio else ["-f", "lavfi", "-t", f"{seconds:.3f}", "-i", f"anullsrc=r={SR}:cl=stereo"]
+    cmd += ["-vf", "scale=out_color_matrix=bt709", "-af", "apad,aresample=48000" if audio else "aresample=48000",
+            "-t", f"{n / fps:.4f}", *(video_encode_args("youtube") or []), "-c:a", "aac", "-b:a", "320k", "-ar", "48000",
+            "-ac", "2", "-movflags", "+faststart", str(out)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         for i in range(n):
             t = i / fps
@@ -246,58 +260,73 @@ def render_card(out: Path, card: np.ndarray, *, fps: float, seconds: float, fx_i
     return out
 
 
-def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, seconds: float, has_audio: bool,
-              intro_video: Path | None, outro_video: Path | None, d_in: float, d_out: float,
-              tag_wav: Path | None, tag_at: str = "start") -> None:
-    """``clip`` with the rendered logo cards before and/or after it, the tag sounding on the start and/or
-    end card. Re-encodes the whole video (the pieces would otherwise need identical stream parameters)."""
-    on_start = bool(tag_wav) and tag_at in ("start", "both")
-    on_end = bool(tag_wav) and tag_at in ("end", "both")
+def _streams(path: Path) -> dict:
+    """Codec facts from ffmpeg's banner: what a copy-join needs to compare."""
+    info = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    line = next((ln for ln in info.splitlines() if "Video:" in ln), "")
+    codec, pix = re.search(r"Video: (\w+)", line), re.search(r", (yuv\w+)", line)
+    size, rate = re.search(r", (\d{2,5})x(\d{2,5})", line), re.search(r"([\d.]+) fps", line)
+    v = (codec.group(1), pix.group(1), int(size.group(1)), int(size.group(2)), float(rate.group(1))) if codec and pix and size and rate else None
+    a = re.search(r"Audio: (\w+).*?, (\d+) Hz, (\w+)", info)
+    return {"v": v,
+            "a": (a.group(1), int(a.group(2)), a.group(3)) if a else None}
+
+
+def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, seconds: float,
+              intro_video: Path | None, outro_video: Path | None, blend: float = 0.0) -> str:
+    """``clip`` with the finished card pieces before and/or after it. With ``blend`` > 0 the pieces cross-fade
+    (picture and sound) over that many seconds, which needs one re-encode. With a hard cut (``blend`` 0) pieces
+    that match the clip's streams (they are made to) are joined by copying, so a long, grainy clip is not
+    encoded again. Returns ``"copy"`` or ``"re-encode"``."""
+    pieces = [x for x in (intro_video, clip, outro_video) if x]
+    want_v = ("h264", "yuv420p", width, height)
+    got = [_streams(x) for x in pieces]
+    same = blend <= 0 and all(g["v"] and g["v"][:4] == want_v and abs(g["v"][4] - fps) < 0.05 and g["a"] == ("aac", 48000, "stereo")
+               for g in got)
+    if same:
+        listing = out.with_suffix(".txt")
+        listing.write_text("".join(f"file '{str(x).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for x in pieces),
+                           encoding="utf-8")
+        try:
+            res = subprocess.run([find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-f", "concat", "-safe", "0",
+                                  "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(out)],
+                                 capture_output=True, text=True)
+        finally:
+            listing.unlink(missing_ok=True)
+        if res.returncode == 0:
+            return "copy"
     cmd = [find_ffmpeg(), "-hide_banner", "-v", "error", "-y"]
-    n = 0
-    parts: list[str] = []
     graph: list[str] = []
-
-    def add_card(video: Path, dur: float, with_tag: bool) -> None:
-        nonlocal n
-        cmd.extend(["-i", str(video)])
-        v = n
-        n += 1
-        if with_tag and tag_wav:
-            cmd.extend(["-i", str(tag_wav)])
-            a_src = f"[{n}:a]apad,atrim=0:{dur:.3f},"
-        else:
-            cmd.extend(["-f", "lavfi", "-t", f"{dur:.3f}", "-i", f"anullsrc=r={SR}:cl=stereo"])
-            a_src = f"[{n}:a]"
-        n += 1
-        i = len(parts)
-        graph.append(f"[{v}:v]fps={fps:g},scale={width}:{height},setsar=1,format=yuv420p[v{i}]")
-        graph.append(f"{a_src}aresample={SR},aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
-        parts.append(f"[v{i}][a{i}]")
-
-    def add_main() -> None:
-        nonlocal n
-        cmd.extend(["-i", str(clip)])
+    labels = []
+    n = 0
+    for i, piece in enumerate(pieces):
+        cmd.extend(["-i", str(piece)])
         v = n
         n += 1
         a = f"[{v}:a]"
-        if not has_audio:
+        if not got[i]["a"]:  # a clip without sound gets silence of its length
             cmd.extend(["-f", "lavfi", "-t", f"{seconds:.3f}", "-i", f"anullsrc=r={SR}:cl=stereo"])
             a = f"[{n}:a]"
             n += 1
-        i = len(parts)
-        graph.append(f"[{v}:v]fps={fps:g},scale={width}:{height},setsar=1,format=yuv420p[v{i}]")
+        graph.append(f"[{v}:v]fps={fps:g},scale={width}:{height},setsar=1,format=yuv420p,setpts=PTS-STARTPTS,settb=AVTB[v{i}]")
         graph.append(f"{a}aresample={SR},aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
-        parts.append(f"[v{i}][a{i}]")
-
-    if intro_video:
-        add_card(intro_video, d_in, on_start)
-    add_main()
-    if outro_video:
-        add_card(outro_video, d_out, on_end)
-    graph.append(f"{''.join(parts)}concat=n={len(parts)}:v=1:a=1[v][a]")
+        labels.append((f"[v{i}]", f"[a{i}]"))
+    if blend > 0 and len(pieces) > 1:
+        lengths = [_duration(x) for x in pieces]
+        b = max(0.05, min(blend, *(d / 2 for d in lengths)))
+        vcur, acur, total = labels[0][0], labels[0][1], lengths[0]
+        for i in range(1, len(pieces)):
+            graph.append(f"{vcur}{labels[i][0]}xfade=transition=fade:duration={b:.3f}:offset={max(0.0, total - b):.3f}[x{i}]")
+            graph.append(f"{acur}{labels[i][1]}acrossfade=d={b:.3f}[y{i}]")
+            vcur, acur, total = f"[x{i}]", f"[y{i}]", total + lengths[i] - b
+        graph.append(f"{vcur}null[v]")
+        graph.append(f"{acur}anull[a]")
+    else:
+        graph.append(f"{''.join(v + a for v, a in labels)}concat=n={len(labels)}:v=1:a=1[v][a]")
     cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]",
-            *(video_encode_args("youtube") or []), *YOUTUBE_AUDIO_ARGS, "-movflags", "+faststart", str(out)]
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k",
+            "-ar", "48000", "-movflags", "+faststart", str(out)]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"Adding the logo failed: {res.stderr[-300:]}")
+    return "re-encode"

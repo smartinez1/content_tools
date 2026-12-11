@@ -510,8 +510,10 @@
               <option value="0">Off</option><option value="12000">Soft (12 kHz)</option><option value="8000">Warm (8 kHz)</option>
               <option value="5000">Dark (5 kHz)</option><option value="3000">Muffled (3 kHz)</option>
             </select></div>
-          <div class="control-group"><label for="brandFade">Fade out (<span id="brandFadeVal">0.3</span> s)</label>
-            <input type="range" id="brandFade" min="0" max="3" step="0.1" value="0.3"></div>
+          <div class="control-group"><label for="brandFadeIn">Fade in (<span id="brandFadeInVal">0.15</span> s)</label>
+            <input type="range" id="brandFadeIn" min="0" max="2" step="0.05" value="0.15"></div>
+          <div class="control-group"><label for="brandFade">Fade out (<span id="brandFadeVal">0.6</span> s)</label>
+            <input type="range" id="brandFade" min="0" max="3" step="0.1" value="0.6"></div>
           <div class="control-group"><label for="brandBpm">The tag's tempo (BPM)</label>
             <input type="number" id="brandBpm" class="text-input" min="40" max="300" step="0.5" value="140"></div>
           <div class="edit-toggles edit-looks"><label><input type="checkbox" id="brandMatch"> Match the song's tempo (pitch kept)</label></div>
@@ -526,6 +528,8 @@
           <div class="control-group"><label>Start logo leaves with</label><div class="chip-row" id="brandStartOut"></div></div>
           <div class="control-group"><label>End logo appears with</label><div class="chip-row" id="brandEndIn"></div></div>
           <div class="control-group"><label>End logo leaves with</label><div class="chip-row" id="brandEndOut"></div></div>
+          <div class="control-group"><label for="brandBlend">Blend into the clip, picture and sound (<span id="brandBlendVal">0.8</span> s, 0 = hard cut)</label>
+            <input type="range" id="brandBlend" min="0" max="2" step="0.1" value="0.8"></div>
           <div class="control-group"><label for="brandFxSec">Effect length (<span id="brandFxSecVal">0.6</span> s)</label>
             <input type="range" id="brandFxSec" min="0.2" max="1.5" step="0.1" value="0.6"></div>
           <div class="songs-row">

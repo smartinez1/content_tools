@@ -11,6 +11,7 @@
     reverb: $("brandReverb"), reverbVal: $("brandReverbVal"), tone: $("brandTone"),
     fade: $("brandFade"), fadeVal: $("brandFadeVal"), place: $("brandPlace"),
     bpm: $("brandBpm"), match: $("brandMatch"), fx: $("brandFx"), fxSec: $("brandFxSec"), fxSecVal: $("brandFxSecVal"),
+    fadeIn: $("brandFadeIn"), fadeInVal: $("brandFadeInVal"), blend: $("brandBlend"), blendVal: $("brandBlendVal"),
     cardVideo: $("brandCardVideo"), cardStart: $("btnBrandCardStart"), cardEnd: $("btnBrandCardEnd"),
   };
   const CHIPS = { start_in: $("brandStartIn"), start_out: $("brandStartOut"), end_in: $("brandEndIn"), end_out: $("brandEndOut") };
@@ -86,6 +87,10 @@
     els.tone.value = hz;
     els.fade.value = s.fade_out;
     els.fadeVal.textContent = Number(s.fade_out).toFixed(1);
+    els.fadeIn.value = s.fade_in;
+    els.fadeInVal.textContent = Number(s.fade_in).toFixed(2);
+    els.blend.value = s.blend_seconds;
+    els.blendVal.textContent = Number(s.blend_seconds).toFixed(1);
     els.place.value = s.placement;
     els.bpm.value = s.tag_bpm;
     els.match.checked = s.match_tempo;
@@ -107,7 +112,7 @@
     return {
       repitch: els.repitch.checked, closest: els.closest.checked, tag_note: els.tagNote.value,
       auto_level: els.auto.checked, level_db: Number(els.level.value), reverb: Number(els.reverb.value),
-      tone_hz: Number(els.tone.value), fade_out: Number(els.fade.value), placement: els.place.value,
+      tone_hz: Number(els.tone.value), fade_out: Number(els.fade.value), fade_in: Number(els.fadeIn.value), blend_seconds: Number(els.blend.value), placement: els.place.value,
       tag_bpm: Number(els.bpm.value) || 140, match_tempo: els.match.checked, fx_seconds: Number(els.fxSec.value),
       start_in: [...fxChosen.start_in], start_out: [...fxChosen.start_out], end_in: [...fxChosen.end_in], end_out: [...fxChosen.end_out],
     };
@@ -177,12 +182,15 @@
     };
     els.cardStart.addEventListener("click", () => showCard("start", els.cardStart));
     els.cardEnd.addEventListener("click", () => showCard("end", els.cardEnd));
-    [els.level, els.reverb, els.fade].forEach((c) => c.addEventListener("input", () => {
+    [els.level, els.reverb, els.fade, els.fadeIn, els.blend].forEach((c) => c.addEventListener("input", () => {
+      els.fadeInVal.textContent = Number(els.fadeIn.value).toFixed(2);
+      els.blendVal.textContent = Number(els.blend.value).toFixed(1);
       els.levelVal.textContent = Number(els.level.value).toFixed(1);
       els.reverbVal.textContent = els.reverb.value;
       els.fadeVal.textContent = Number(els.fade.value).toFixed(1);
     }));
-    [els.level, els.reverb, els.fade].forEach((c) => c.addEventListener("change", saveSoon));
+    [els.level, els.reverb, els.fade, els.fadeIn, els.blend].forEach((c) => c.addEventListener("change", saveSoon));
+    document.addEventListener("ct:analysis", () => { if (window.ctActiveTab === "songs") load(); });
     document.addEventListener("ct:tab", (e) => { if (e.detail === "songs") load(); else els.player.pause(); });
     document.addEventListener("ct:song", () => { if (window.ctActiveTab === "songs") load(); });
     if (window.ctActiveTab === "songs") load();
