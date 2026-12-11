@@ -10,9 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
-from helpers import add_song, use_project
+from helpers import add_song, make_video, use_project
 
 import audio_analysis
+import library
 from lyrics_sync import find_ffmpeg
 
 try:
@@ -77,8 +78,6 @@ class TestBeatGrid(unittest.TestCase):
 
 class TestFades(unittest.TestCase):
     def test_export_fades_the_picture_in_and_out(self):
-        from helpers import make_video
-
         import editor
 
         ff = find_ffmpeg()
@@ -120,8 +119,6 @@ class TestApi(unittest.TestCase):
         self.assertEqual(detail["analysis"]["bpm"], r.json()["bpm"])
 
     def test_edit_beats_follow_a_tempo_set_by_hand(self):
-        from helpers import make_video
-
         click_track(self.song.master, bpm=120, seconds=12)
         rec = self.song.footage_dir / "take.mp4"
         make_video(rec, "108x192", seconds=8)
@@ -135,6 +132,34 @@ class TestApi(unittest.TestCase):
         g = self.client.get("/api/edit-beats", params=params).json()
         self.assertAlmostEqual(g["bpm"], 60, delta=1)
         self.assertTrue(g["from_hint"])
+
+    def test_the_edit_settings_schema_is_the_one_the_server_stores(self):
+        import editor
+
+        make_video(self.song.footage_dir / "take.mp4", "108x192", seconds=2)
+        d = self.client.get("/api/edit-sources", params={"song": "song"}).json()
+        self.assertEqual(d["edit_schema"], editor.EDIT_DEFAULTS)
+        self.assertEqual(lyrics_sync_ui.EDIT_KEYS, editor.EDIT_KEYS)
+        # every key the page can save is kept, nothing else leaks into the video's edit block
+        body = {k: v for k, v in editor.EDIT_DEFAULTS.items() if v is not None}
+        body.update(beat_lock=False, brand_tag=False, bogus=1)
+        self.client.put("/api/edit-settings", json={"song": "song", "path": "footage/take.mp4", "settings": body})
+        saved = library.Song(self.song.folder).videos()[0]["edit"]
+        self.assertFalse(saved["beat_lock"])
+        self.assertFalse(saved["brand_tag"])
+        self.assertNotIn("bogus", saved)
+
+    def test_snippets_snap_to_the_same_grid_and_follow_a_hand_set_tempo(self):
+        from snippets import detect_beats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = click_track(Path(tmp) / "c.wav", bpm=120, seconds=20)
+            auto = detect_beats(wav, 4, 12)
+            self.assertAlmostEqual(float(np.median(np.diff(auto))), 0.5, delta=0.02)
+            hand = detect_beats(wav, 4, 12, bpm_hint=60)
+            self.assertAlmostEqual(float(np.median(np.diff(hand))), 1.0, delta=0.03)
+            self.assertGreaterEqual(hand.min(), 0.0)
+            self.assertTrue(hand.min() >= 0 and hand.max() <= 12 + 4.0)
 
     def test_analysis_needs_a_master(self):
         add_song(self.root, "bare", lyrics="[Verse]\nhola\n")

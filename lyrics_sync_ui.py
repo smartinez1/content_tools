@@ -1271,7 +1271,6 @@ def snippet_sources(format: str | None = None, all: bool = False):
                                   "release_text": song.data.get("release_text")})
     return {
         "songs": songs,
-        "transitions": [{"id": t, "label": TRANSITION_LABELS[t]} for t in TRANSITIONS],
         "defaults": SnippetConfig().to_dict(),
         "logo": str(_logo()) if _logo() else None,
     }
@@ -1659,8 +1658,7 @@ def _edit_candidates(song: library.Song) -> list[Path]:
     return [p for p in editor.list_recordings(song.footage_dir) if p.resolve() not in skip]
 
 
-EDIT_KEYS = ("start", "end", "cx", "cy", "zoom", "region", "framing", "fit_y", "audio", "fade_in", "fade_out",
-             "lyrics_nudge", "beat_lock", "beat_grid", "brand_logo_in", "brand_logo_out", "brand_tag")
+EDIT_KEYS = editor.EDIT_KEYS
 
 
 def _edit_video(owner: library.Song, src: Path, create: bool = False) -> dict | None:
@@ -1735,6 +1733,7 @@ def edit_sources(song: str | None = None):
         "master": owner.master.name if owner.master else None,
         "lyrics_ready": bool(owner.timings),
         "edit_defaults": owner.data.get("edit_defaults") or {},
+        "edit_schema": editor.EDIT_DEFAULTS,
         "mobile_offset": _offset_of(owner, DEFAULT_FORMAT, owner.data.get("timings_ref")),
         "output": _rel(owner.edits_dir),
         "out": {"width": editor.OUT_W, "height": editor.OUT_H, "fps": editor.OUT_FPS},
@@ -1851,6 +1850,12 @@ def _brand_for_song(owner: library.Song | None) -> dict:
             "target": brand.target_note(key), "bpm": bpm, "speed": speed}
 
 
+@app.get("/api/transitions")
+def get_transitions():
+    """The Snippets transitions, shared by the Snippets tab and the logo card effects."""
+    return {"transitions": [{"id": t, "label": TRANSITION_LABELS[t]} for t in TRANSITIONS]}
+
+
 @app.get("/api/brand")
 def get_brand(song: str | None = None):
     owner = song_or_404(song) if song else None
@@ -1864,7 +1869,6 @@ def get_brand(song: str | None = None):
         "notes": list(brand.NOTES),
         "song": {"key": plan["key"], "target": plan["target"], "shift": plan["shift"], "lufs": plan["lufs"],
                  "bpm": plan["bpm"], "speed": round(plan["speed"], 3)} if owner else None,
-        "transitions": [{"id": t, "label": TRANSITION_LABELS[t]} for t in TRANSITIONS],
     }
 
 

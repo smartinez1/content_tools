@@ -1,7 +1,7 @@
 // Producer tag & logo card (Songs tab): one tag for every song, repitched to each song's key.
 // Also exposes window.CtBrand.info(song) for the Edit tab.
 (() => {
-  const $ = (id) => document.getElementById(id);
+  const { $ } = Ct;
   const els = {
     logo: $("brandLogo"), drop: $("brandDrop"), pick: $("btnBrandPick"), file: $("brandFile"),
     tag: $("brandTag"), name: $("brandTagName"), player: $("brandPlayer"), songNote: $("brandSongNote"), note2: $("brandNote2"),
@@ -21,11 +21,7 @@
   let data = null;
   let saveTimer = null;
 
-  async function info(name) {
-    const r = await fetch(`/api/brand${name ? `?song=${q(name)}` : ""}`);
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
-    return r.json();
-  }
+  const info = (name) => Ct.api(`/api/brand${name ? `?song=${q(name)}` : ""}`);
   window.CtBrand = { info };
 
   const keyText = (d) => {
@@ -39,31 +35,21 @@
     return `${s.key} → the tag sounds on ${s.target} (${move}).${tempo}`;
   };
 
-  function renderChips() {
+  async function renderChips() {
     const settings = data.settings;
     els.fxSec.value = settings.fx_seconds;
     els.fxSecVal.textContent = Number(settings.fx_seconds).toFixed(1);
+    const list = await Ct.transitions().catch(() => []);
     Object.entries(CHIPS).forEach(([key, row]) => {
       fxChosen[key] = new Set(settings[key] || []);
-      row.replaceChildren(...data.transitions.map((t) => {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "chip" + (fxChosen[key].has(t.id) ? " on" : "");
-        chip.textContent = t.label;
-        chip.addEventListener("click", () => {
-          if (fxChosen[key].has(t.id)) fxChosen[key].delete(t.id); else fxChosen[key].add(t.id);
-          chip.classList.toggle("on", fxChosen[key].has(t.id));
-          saveSoon();
-        });
-        return chip;
-      }));
+      Ct.chips(row, list, fxChosen[key], saveSoon);
     });
   }
 
   function render() {
     const d = data;
     els.fx.hidden = !(d.logo || d.tag);
-    if (d.transitions) renderChips();
+    renderChips();
     els.logo.textContent = d.logo ? `Logo card: ${d.logo} (the same picture as the Snippets end card).` : "No logo picture found, so no logo card is added.";
     els.tag.hidden = !d.tag;
     els.cardStart.disabled = !(d.logo || d.tag);

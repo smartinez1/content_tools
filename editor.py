@@ -271,6 +271,18 @@ def find_in_master(master: Path, clip: Path, *, clip_start: float = 0.0, seconds
 # Export
 
 
+# What the Edit tab saves per recording (``videos[].edit``): key -> default. ``None`` means "from the file"
+# (the whole clip, the whole picture). The server stores exactly these keys and the page reads the defaults
+# from here (``/api/edit-sources`` -> ``edit_schema``), so a new setting is added in one place plus its control.
+EDIT_DEFAULTS = {
+    "start": 0.0, "end": None, "region": None, "framing": "fill", "fit_y": 0.5, "cx": 0.5, "cy": 0.5, "zoom": 1.0,
+    "audio": "recording", "fade_in": 0.0, "fade_out": 0.0, "lyrics_nudge": 0.0,
+    "beat_lock": True, "beat_grid": 1.0,
+    "brand_logo_in": True, "brand_logo_out": True, "brand_tag": True,
+}
+EDIT_KEYS = tuple(EDIT_DEFAULTS)
+
+
 def normalise_settings(raw: dict, info: dict) -> dict:
     """Validated edit settings for a source of the given probe ``info`` (never trusts the browser)."""
     duration = float(info.get("duration") or 0.0)
@@ -295,19 +307,19 @@ def normalise_settings(raw: dict, info: dict) -> dict:
         "end": end,
         "region": list(normalise_region(raw.get("region"), int(info.get("width") or 0), int(info.get("height") or 0))),
         "framing": "fit" if raw.get("framing") == "fit" else "fill",
-        "fit_y": num("fit_y", 0.5, 0.0, 1.0),
-        "cx": num("cx", 0.5, 0.0, 1.0),
-        "cy": num("cy", 0.5, 0.0, 1.0),
-        "zoom": num("zoom", 1.0, 1.0, MAX_ZOOM),
+        "fit_y": num("fit_y", EDIT_DEFAULTS["fit_y"], 0.0, 1.0),
+        "cx": num("cx", EDIT_DEFAULTS["cx"], 0.0, 1.0),
+        "cy": num("cy", EDIT_DEFAULTS["cy"], 0.0, 1.0),
+        "zoom": num("zoom", EDIT_DEFAULTS["zoom"], 1.0, MAX_ZOOM),
         "audio": audio,
         "master": raw.get("master") or None,
-        "fade_in": num("fade_in", 0.0, 0.0, 10.0),
-        "fade_out": num("fade_out", 0.0, 0.0, 10.0),
+        "fade_in": num("fade_in", EDIT_DEFAULTS["fade_in"], 0.0, 10.0),
+        "fade_out": num("fade_out", EDIT_DEFAULTS["fade_out"], 0.0, 10.0),
         "fps": int(num("fps", OUT_FPS, 24, 60)),
         "fx": bool(raw.get("fx")),
         "captions": bool(raw.get("captions")),
         "safe_area": bool(raw.get("safe_area")),
-        "lyrics_nudge": num("lyrics_nudge", 0.0, -2.0, 2.0),
+        "lyrics_nudge": num("lyrics_nudge", EDIT_DEFAULTS["lyrics_nudge"], -2.0, 2.0),
         "look": {
             "source": look.get("source") if look.get("source") in ("studio", "preset", "none") else "studio",
             "preset": str(look.get("preset") or "")[:120],

@@ -241,7 +241,7 @@ class TestSnippetApi(unittest.TestCase):
         data = self.client.get("/api/snippet-sources").json()
         self.assertEqual([s["name"] for s in data["songs"]], ["song"])
         self.assertAlmostEqual(data["songs"][0]["duration"], 4.0, delta=0.2)
-        self.assertEqual({t["id"] for t in data["transitions"]}, set(TRANSITIONS))
+        self.assertEqual({t["id"] for t in self.client.get("/api/transitions").json()["transitions"]}, set(TRANSITIONS))
         self.assertIsNone(data["logo"])
         self.assertEqual(self.client.get("/api/snippet-sources", params={"format": "youtube"}).json()["songs"], [])
 
