@@ -196,7 +196,7 @@ def put_brand_settings(payload: dict = Body(...)):
     return get_brand(payload.get("song"))
 
 
-def _tag_for_song(owner: library.Song | None, plan: dict, dest: Path, music_lufs: float | None = None) -> dict:
+def _tag_for_song(plan: dict, dest: Path, music_lufs: float | None = None) -> dict:
     st = plan["state"]
     return brand.process_tag(st["tag"], dest, st["settings"], plan["key"],
                              music_lufs if music_lufs is not None else plan["lufs"], plan["bpm"])
@@ -220,7 +220,7 @@ def brand_tag_audio(song: str | None = None, processed: bool = False):
         for old in out.parent.glob("*.wav") if out.parent.is_dir() else []:
             old.unlink(missing_ok=True)
         try:
-            _tag_for_song(owner, plan, out)
+            _tag_for_song(plan, out)
         except (subprocess.CalledProcessError, RuntimeError) as e:
             raise HTTPException(status_code=422, detail=f"Could not process the tag: {e}")
     return FileResponse(out, media_type="audio/wav")
@@ -251,7 +251,7 @@ def brand_card_preview(which: str = "start", song: str | None = None):
             tag_wav = None
             if st["tag"] and settings["placement"] in (which, "both"):
                 tag_wav = work / "tag.wav"
-                _tag_for_song(owner, plan, tag_wav)
+                _tag_for_song(plan, tag_wav)
             tag_len = media.duration(tag_wav) if tag_wav else 0.0
             d_in, d_out = brand.card_seconds(settings, tag_len, settings["placement"], which == "start", which == "end")
             intro, outro = _render_cards(settings, logo, (owner.data.get("release_text") if owner else "") or "",
@@ -307,7 +307,7 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
         bp = _brand_for_song(owner)
         music = media.measure_lufs(scratch) if info["has_audio"] else None  # the clip as it ends up
         tag_wav = work / "tag.wav"
-        done = _tag_for_song(owner, bp, tag_wav, music)
+        done = _tag_for_song(bp, tag_wav, music)
         note = (f" Tag {done['semitones']:+d} semitones"
                 + (f" for {bp['key']}" if bp["key"] else "")
                 + (f", tempo x{done['speed']:.2f}" if abs(done["speed"] - 1) > 0.005 else "")
