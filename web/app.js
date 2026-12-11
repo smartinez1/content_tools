@@ -725,6 +725,7 @@ async function loadSongs() {
       hideStageFx();
       document.dispatchEvent(new CustomEvent("ct:song", { detail: null }));
     }
+    knownSignature = data.songs.map((s) => `${s.name}:${s.video_path || ""}`).join("|");
     document.dispatchEvent(new CustomEvent("ct:songs", { detail: data.songs }));
   } catch (err) {
     console.error("Failed to load songs:", err);
@@ -760,8 +761,34 @@ async function selectSong(songName) {
   loadStudioSong(songName);
 }
 
-document.addEventListener("ct:tab", (e) => {
-  if (e.detail === "studio" && studioStale && studioStale === currentSong) {
+// Files can change while another tab is showing (a version assigned or uploaded in Songs, a join in
+// Stitch, a file copied in by hand), so the Studio checks the library whenever it is opened instead
+// of waiting for a format switch.
+let libraryDirty = false;
+document.addEventListener("ct:library", () => { libraryDirty = true; });
+
+async function librarySignature() {
+  try {
+    const data = await (await fetch(`/api/songs?${fmtQuery()}`)).json();
+    return data.songs.map((s) => `${s.name}:${s.video_path || ""}`).join("|");
+  } catch (_) {
+    return null;
+  }
+}
+let knownSignature = null;
+
+document.addEventListener("ct:tab", async (e) => {
+  if (e.detail !== "studio") return;
+  const sig = await librarySignature();
+  const changed = libraryDirty || (sig !== null && knownSignature !== null && sig !== knownSignature);
+  libraryDirty = false;
+  if (sig !== null) knownSignature = sig;
+  if (changed) {
+    studioStale = null;
+    await loadSongs(); // refreshes the picker's "no video" labels and reloads the current song
+    return;
+  }
+  if (studioStale && studioStale === currentSong) {
     const name = studioStale;
     studioStale = null;
     loadStudioSong(name);

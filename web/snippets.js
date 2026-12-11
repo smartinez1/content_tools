@@ -63,6 +63,9 @@
     // tabs added later (edit.js, ...) declare their layout with data-tab-layout="<tab>"
     document.querySelectorAll("[data-tab-layout]").forEach((n) => { n.hidden = n.dataset.tabLayout !== name; });
     document.querySelectorAll(".studio-only").forEach((n) => { n.hidden = name !== "studio"; });
+    // the Mobile / YouTube switch only matters where a tab works on one format's video
+    const fmtSwitch = document.getElementById("formatSwitch");
+    if (fmtSwitch) fmtSwitch.hidden = !["studio", "snippets"].includes(name);
     window.ctActiveTab = name;
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     try { localStorage.setItem(TAB_KEY, name); } catch (_) { /* ignore */ }

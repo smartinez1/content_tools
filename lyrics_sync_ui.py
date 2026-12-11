@@ -1629,7 +1629,8 @@ def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: 
     ``start``/``length`` describe a window inside the selected range (previews)."""
     start = s["start"] if start is None else start
     length = (s["end"] - s["start"]) if length is None else length
-    plan = {"entry": None, "master_position": None, "ass": None, "safe_area": None, "fx": None, "note": ""}
+    plan = {"entry": None, "master_position": None, "ass": None, "safe_area": None, "fx": None, "note": "",
+            "lyric_offset": None}
     if s["captions"] and owner.master is None:
         raise HTTPException(status_code=400, detail="Lyrics need the song's master audio (add it in the Songs tab).")
     if s["captions"] and owner.timings is None:
@@ -1655,6 +1656,7 @@ def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: 
         offset = owner.time_offset(DEFAULT_FORMAT) + _master_lag(owner) - plan["master_position"] + s["lyrics_nudge"]
         text = editor.lyrics_ass(owner.timings, s["look"]["style"], length, time_offset=offset,
                                  safe_area=plan["safe_area"], ref=FORMATS[DEFAULT_FORMAT]["ref"])
+        plan["lyric_offset"] = offset
         plan["ass"] = scratch / "lyrics.ass"
         plan["ass"].write_text(text, encoding="utf-8")
     if s["fx"]:
@@ -1672,6 +1674,7 @@ def edit_frame(payload: dict = Body(...)):
     ``fx``) the Lo-Fi effects. ``crop: false`` gives the full source frame."""
     owner = song_or_404(payload.get("song"))
     src = _edit_source(owner, payload.get("path"))
+    plan_offset = None
     try:
         info = editor.probe(src)
         s = editor.normalise_settings(payload, info)
@@ -1686,6 +1689,7 @@ def edit_frame(payload: dict = Body(...)):
         else:
             with tempfile.TemporaryDirectory(prefix="edit_frame_") as tmp:
                 plan = _edit_prepare(owner, src, info, s, Path(tmp))
+                plan_offset = plan["lyric_offset"]
                 jpeg = editor.frame_image(src, t, s, info, ass_file=plan["ass"], safe_area=plan["safe_area"],
                                           local_t=max(0.0, t - s["start"]))
             if plan["fx"] is not None:
@@ -1699,15 +1703,17 @@ def edit_frame(payload: dict = Body(...)):
                 jpeg = buf.tobytes()
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    return Response(
-        content=jpeg,
-        media_type="image/jpeg",
-        headers={
-            "Cache-Control": "no-store",
-            "X-Crop": ",".join(map(str, geo["rect"])),
-            "X-Upscale": f"{geo['upscale']:.2f}",
-        },
-    )
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Crop": ",".join(map(str, geo["rect"])),
+        "X-Upscale": f"{geo['upscale']:.2f}",
+    }
+    if plan_offset is not None:
+        state = editor.lyric_state(owner.timings, plan_offset, max(0.0, t - s["start"]))
+        headers["X-Lyrics"] = "on" if state["active"] else "none"
+        if state["next"] is not None:
+            headers["X-Lyrics-Next"] = f"{state['next']:.2f}"
+    return Response(content=jpeg, media_type="image/jpeg", headers=headers)
 
 
 @app.post("/api/edit-match")

@@ -17,6 +17,7 @@
     zoom: $("editZoom"), zoomVal: $("editZoomVal"), zoomGroup: $("editZoomGroup"),
     fitY: $("editFitY"), fitYVal: $("editFitYVal"), fitYGroup: $("editFitYGroup"),
     btnCenter: $("btnEditCenter"), btnShot: $("btnEditShot"), cropNote: $("editCropNote"),
+    shotNote: $("editShotNote"), btnJump: $("btnJumpLyric"),
     look: $("editLook"), fx: $("editFx"), captions: $("editCaptions"), safeArea: $("editSafeArea"),
     nudge: $("editNudge"), nudgeVal: $("editNudgeVal"), nudgeGroup: $("editNudgeGroup"), lookNote: $("editLookNote"),
     btnPreview: $("btnEditPreview"),
@@ -190,10 +191,14 @@
     };
   }
 
+  let jumpTo = null; // source time of the next lyric line, for the "Jump" button
   async function shot() {
     if (!cur || !cur.playable) return;
     const mine = ++shotSeq;
+    const heavy = els.fx.checked || els.captions.checked;
     els.result.style.opacity = "0.55";
+    els.shotNote.style.color = "";
+    if (heavy) els.shotNote.textContent = "Rendering the preview" + (els.captions.checked ? " (finding the song in the master the first time can take a few seconds)" : "") + "...";
     try {
       const r = await fetch("/api/edit-frame", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -208,11 +213,25 @@
       els.result.hidden = false;
       els.result.style.opacity = "";
       drawOverlay();
+      // say what the picture shows: effects and whether a lyric line is on screen right now
+      const bits = [];
+      if (els.fx.checked) bits.push("Lo-Fi effects on");
+      jumpTo = null;
+      const lyr = r.headers.get("X-Lyrics");
+      if (lyr === "on") bits.push("lyrics on");
+      else if (lyr === "none") {
+        const next = parseFloat(r.headers.get("X-Lyrics-Next"));
+        bits.push("no lyric is sung at this moment");
+        if (Number.isFinite(next)) { jumpTo = tval(els.start) + next; bits.push(`the next line starts ${fmt(next)} into the clip`); }
+      }
+      els.shotNote.textContent = bits.join(" · ");
+      els.btnJump.hidden = jumpTo === null;
     } catch (e) {
       if (mine !== shotSeq) return;
       els.result.style.opacity = "";
-      els.cropNote.textContent = `Preview failed: ${e.message}`;
-      els.cropNote.style.color = "var(--accent-danger)";
+      els.btnJump.hidden = true;
+      els.shotNote.textContent = `Preview failed: ${e.message}`;
+      els.shotNote.style.color = "var(--accent-danger)";
     }
   }
   const shotSoon = () => { clearTimeout(shotTimer); shotTimer = setTimeout(shot, 250); };
@@ -597,6 +616,7 @@
     [els.look, els.fx, els.captions, els.safeArea].forEach((c) => c.addEventListener("change", changed));
     els.btnCenter.addEventListener("click", () => { st.cx = 0.5; st.cy = 0.5; changed(); });
     els.btnShot.addEventListener("click", shot);
+    els.btnJump.addEventListener("click", () => { if (jumpTo !== null) els.video.currentTime = jumpTo; });
     [els.reels, els.safe].forEach((c) => c.addEventListener("change", drawOverlay));
     [els.fadeIn, els.fadeOut].forEach((c) => c.addEventListener("change", changed));
     els.start.addEventListener("change", () => setTime("start", tval(els.start)));
