@@ -270,6 +270,33 @@ def look_of(v: dict | None, fmt: str) -> dict:
     return {**base, **{k: val for k, val in saved.items() if val is not None or k in ("preset",)}}
 
 
+def _clean_look(raw, fmt: str) -> dict:
+    """A look from the browser, validated: only known keys, styles and effects coerced by their
+    dataclasses (so a look on disk is always loadable)."""
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict = {}
+    if "style" in raw:
+        if isinstance(raw["style"], dict):
+            style = CaptionStyle.from_dict(raw["style"]).to_dict()
+            style.pop("time_offset", None)  # per-video timing, not part of a look
+            out["style"] = style
+        else:
+            out["style"] = None
+    if "aesthetics" in raw:
+        out["aesthetics"] = AestheticConfig.from_dict(raw["aesthetics"]).to_dict() if isinstance(raw["aesthetics"], dict) else None
+    if "captions" in raw:
+        out["captions"] = bool(raw["captions"])
+    if "safe_area" in raw:
+        try:
+            parse_safe_area(raw["safe_area"], fmt)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        out["safe_area"] = raw["safe_area"] if isinstance(raw["safe_area"], (bool, dict)) else bool(raw["safe_area"])
+    if "preset" in raw:
+        out["preset"] = str(raw["preset"])[:120] if raw["preset"] else None
+    return out
+
+
 def _look_payload(payload: dict, v: dict | None, fmt: str):
     """``(style dict, aesthetics dict, safe_area payload)`` for a render-like request: whatever the
     request carries, otherwise the video's saved look."""
@@ -425,7 +452,7 @@ def fx_frame(payload: dict = Body(...)):
     cfg = AestheticConfig.from_dict(fx_dict or {})
     safe_area = _payload_safe_area({"safe_area": safe_raw if "safe_area" in payload or payload.get("video") else False}, fmt)
     ref = FORMATS[fmt]["ref"]
-    apply_fx = bool(payload.get("apply_fx", True))
+    apply_fx = bool(payload["apply_fx"]) if "apply_fx" in payload else bool((fx_dict or {}).get("enabled", True))
     try:
         # Sync endpoints run on a big thread pool; cap concurrent renders so slider spam can't
         # spawn a pile of ffmpeg/librosa jobs.
@@ -465,7 +492,7 @@ def fx_clip(payload: dict = Body(...)):
     cfg = AestheticConfig.from_dict(fx_dict or {})
     safe_area = _payload_safe_area({"safe_area": safe_raw if "safe_area" in payload or payload.get("video") else False}, fmt)
     ref = FORMATS[fmt]["ref"]
-    apply_fx = bool(payload.get("apply_fx", True))
+    apply_fx = bool(payload["apply_fx"]) if "apply_fx" in payload else bool((fx_dict or {}).get("enabled", True))
     try:
         with _FX_FRAME_SLOTS:
             frames = render_fx_clip(
@@ -1570,6 +1597,46 @@ def _edit_candidates(song: library.Song) -> list[Path]:
     return [p for p in editor.list_recordings(song.footage_dir) if p.resolve() not in skip]
 
 
+EDIT_KEYS = ("start", "end", "cx", "cy", "zoom", "region", "framing", "fit_y", "audio", "fade_in", "fade_out",
+             "lyrics_nudge")
+
+
+def _edit_video(owner: library.Song, src: Path, create: bool = False) -> dict | None:
+    """The ``edit`` video that works on this recording (made on first use when ``create``)."""
+    rel = owner.rel(src)
+    v = next((x for x in owner.videos() if x.get("kind") == "edit" and x.get("source") == rel), None)
+    if v is None and create:
+        v = owner.add_video("mobile", Path(rel).stem, rel, "edit", look={"captions": False, "safe_area": False}, edit={})
+    return v
+
+
+def _edit_view(v: dict | None) -> dict | None:
+    """The flat settings dict the Edit tab and ``editor.normalise_settings`` speak, built from a video:
+    its ``edit`` block plus the toggles of its look."""
+    if not v:
+        return None
+    edit = v.get("edit") or {}
+    look = look_of(v, "mobile")
+    aes = look.get("aesthetics") or {}
+    view = {k: edit[k] for k in EDIT_KEYS if k in edit}
+    view.update({
+        "fx": bool(aes.get("enabled")) if look.get("aesthetics") else False,
+        "captions": bool(look.get("captions")),
+        "safe_area": bool(look.get("safe_area")),
+        "look": {"source": "preset" if look.get("preset") else "studio", "preset": look.get("preset") or "",
+                 "style": look.get("style"), "aesthetics": look.get("aesthetics")},
+    })
+    return view
+
+
+def _merged_edit_settings(owner: library.Song, src: Path, given: dict | None) -> dict:
+    """What the request says, over what the video has saved (so a request may carry only a few keys)."""
+    given = given if isinstance(given, dict) else {}
+    base = _edit_view(_edit_video(owner, src)) or {}
+    look = {**(base.get("look") or {}), **{k: val for k, val in (given.get("look") or {}).items() if val is not None}}
+    return {**base, **given, "look": look}
+
+
 @app.get("/api/edit-sources")
 def edit_sources(song: str | None = None):
     owner = song_or_404(song)
@@ -1582,17 +1649,21 @@ def edit_sources(song: str | None = None):
             continue
         rel = owner.rel(f)
         clip = owner.clip_for_file(rel) or {}
+        ev = _edit_video(owner, f)
         playable = _edit_playable(owner, f)
         sources.append({
             "name": f.name,
             "path": rel,
             **info,
             "label": clip.get("label"),
+            "video": ev["id"] if ev else None,
+            "tag": ev["tag"] if ev else library.slug_tag(Path(rel).stem),
+            "output_name": f"{owner.name} - {ev['tag'] if ev else library.slug_tag(Path(rel).stem)}",
             "size_mb": round(f.stat().st_size / 1e6, 1),
             "playable": playable is not None,
             "url": f"/api/edit-video?song={quote(owner.id)}&path={quote(rel)}" if playable else None,
-            "settings": clip.get("edit"),
-            "song_position": clip.get("song_position"),
+            "settings": _edit_view(ev),
+            "song_position": (ev or {}).get("edit", {}).get("song_position") if ev and ev.get("edit") else None,
         })
     return {
         "song": owner.id,
@@ -1602,7 +1673,7 @@ def edit_sources(song: str | None = None):
         "master": owner.master.name if owner.master else None,
         "lyrics_ready": bool(owner.timings),
         "edit_defaults": owner.data.get("edit_defaults") or {},
-        "mobile_offset": owner.time_offset(DEFAULT_FORMAT),
+        "mobile_offset": owner.time_offset(DEFAULT_FORMAT, owner.data.get("timings_ref")),
         "output": _rel(owner.edits_dir),
         "out": {"width": editor.OUT_W, "height": editor.OUT_H, "fps": editor.OUT_FPS},
     }
@@ -1652,15 +1723,16 @@ def _edit_position(owner: library.Song, src: Path, start: float) -> dict | None:
     master = owner.master
     if master is None:
         return None
-    rel = owner.rel(src)
-    cached = (owner.clip_for_file(rel) or {}).get("song_position")
+    ev = _edit_video(owner, src)
+    cached = ((ev or {}).get("edit") or {}).get("song_position")
     if (isinstance(cached, dict) and cached.get("master") == master.name
             and abs(float(cached.get("at", -1)) - start) < 0.01):
         return cached
     found = editor.find_in_master(master, src, clip_start=start)
     entry = {"at": round(start, 3), "position": round(found["position"], 3),
              "confidence": round(found["confidence"], 3), "master": master.name}
-    owner.add_clip(rel, "recording")["song_position"] = entry
+    ev = _edit_video(owner, src, create=True)
+    ev.setdefault("edit", {})["song_position"] = entry
     owner.save()
     return entry
 
@@ -1741,7 +1813,7 @@ def edit_frame(payload: dict = Body(...)):
     plan_offset = None
     try:
         info = editor.probe(src)
-        s = editor.normalise_settings(payload, info)
+        s = editor.normalise_settings(_merged_edit_settings(owner, src, payload), info)
         geo = editor.picture_geometry(s, info)
         try:
             t = float(payload.get("t", 0))
@@ -1807,8 +1879,28 @@ def put_edit_settings(payload: dict = Body(...)):
     settings = payload.get("settings")
     if not isinstance(settings, dict):
         raise HTTPException(status_code=400, detail="settings required")
-    clip = owner.add_clip(owner.rel(src), "recording")
-    clip["edit"] = settings
+    ev = _edit_video(owner, src, create=True)
+    ev["edit"] = {**{k: v for k, v in (ev.get("edit") or {}).items() if k not in EDIT_KEYS},
+                  **{k: settings[k] for k in EDIT_KEYS if k in settings}}
+    # the toggles (and a chosen preset / look, when the request carries one) go to the video's look
+    look = look_of(ev, "mobile")
+    saved = dict(ev.get("look") or {})
+    given = settings.get("look") if isinstance(settings.get("look"), dict) else {}
+    if isinstance(given.get("style"), dict):
+        saved["style"] = _clean_look({"style": given["style"]}, "mobile").get("style")
+    if isinstance(given.get("aesthetics"), dict):
+        saved["aesthetics"] = _clean_look({"aesthetics": given["aesthetics"]}, "mobile")["aesthetics"]
+    if "preset" in given:
+        saved["preset"] = given.get("preset") or None
+    if "captions" in settings:
+        saved["captions"] = bool(settings["captions"])
+    if "safe_area" in settings:
+        saved["safe_area"] = bool(settings["safe_area"])
+    if "fx" in settings:
+        aes = dict(saved.get("aesthetics") or look.get("aesthetics") or AestheticConfig().to_dict())
+        aes["enabled"] = bool(settings["fx"])
+        saved["aesthetics"] = aes
+    ev["look"] = saved
     try:
         info = editor.probe(src)
         region = editor.normalise_region(settings.get("region"), info["width"], info["height"])
@@ -1865,12 +1957,15 @@ def start_edit_export(payload: dict = Body(...)):
         info = editor.probe(src)
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    s = editor.normalise_settings(payload.get("settings") or {}, info)
+    s = editor.normalise_settings(_merged_edit_settings(owner, src, payload.get("settings")), info)
     if s["audio"] == "master" and owner.master is None:
         raise HTTPException(status_code=400, detail="This song has no master audio. Use the recording's sound.")
     if s["captions"] and owner.master is None:
         raise HTTPException(status_code=400, detail="Lyrics need the song's master audio (add it in the Songs tab).")
-    name = re.sub(r"[^\w .()-]+", "_", (payload.get("name") or f"{src.stem} - edit").strip()) or "edit"
+    ev = _edit_video(owner, src, create=True)
+    owner.save()
+    default_name = owner.edit_output(ev).stem
+    name = re.sub(r"[^\w .()-]+", "_", (payload.get("name") or default_name).strip()) or "edit"
     output = owner.edits_dir / f"{name}.mp4"
     job = Job("edit", src.stem)
     with jobs_lock:
@@ -1914,7 +2009,7 @@ def start_edit_preview(payload: dict = Body(...)):
         info = editor.probe(src)
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    s = editor.normalise_settings(payload.get("settings") or {}, info)
+    s = editor.normalise_settings(_merged_edit_settings(owner, src, payload.get("settings")), info)
     try:
         at = float(payload.get("at", s["start"]))
     except (TypeError, ValueError):
@@ -2005,17 +2100,143 @@ def _inbox_file(rel: str | None) -> Path:
     return target
 
 
+def _video_row(song: library.Song, v: dict) -> dict:
+    src = song.video_source(v)
+    out = song.video_export(v)
+    return {
+        "id": v["id"], "tag": v["tag"], "format": v["format"], "kind": v.get("kind", "lyric"),
+        "source": v.get("source"), "source_ok": src is not None,
+        "label": f"{song.name} · {FORMATS[v['format']]['label'].split()[0].lower()} · {v['tag']}",
+        "look": look_of(v, v["format"]), "has_look": bool(v.get("look")),
+        "time_offset": v.get("time_offset", 0.0),
+        "export": _file_row(song, out) if out else None,
+    }
+
+
+@app.get("/api/library/songs/{song_id}/videos")
+def list_song_videos(song_id: str):
+    song = song_or_404(song_id)
+    return {"videos": [_video_row(song, v) for v in song.videos()]}
+
+
+@app.post("/api/library/songs/{song_id}/videos")
+def add_song_video(song_id: str, payload: dict = Body(...)):
+    """A new tagged video: ``format``, ``tag``, optional ``source`` (a file of the song's footage),
+    ``kind`` (lyric | edit) and ``look_from`` (default | preset:<name> | video:<id>)."""
+    song = song_or_404(song_id)
+    fmt = _format_id(payload.get("format"))
+    kind = payload.get("kind") or "lyric"
+    if kind not in ("lyric", "edit"):
+        raise HTTPException(status_code=400, detail="kind must be lyric or edit")
+    source = payload.get("source")
+    if source:
+        try:
+            target = song.path(source)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
+        if not target or not target.is_file() or target.suffix.lower() not in library.VIDEO_EXTS:
+            raise HTTPException(status_code=404, detail="Video not found in the song.")
+        source = song.rel(target)
+    tag = library.slug_tag(payload.get("tag") or ("main" if kind == "lyric" else Path(source or "edit").stem))
+    base = default_look(fmt)
+    origin = str(payload.get("look_from") or "default")
+    if origin.startswith("preset:"):
+        preset = _all_presets().get(origin[7:])
+        if preset is None:
+            raise HTTPException(status_code=404, detail=f"No preset called {origin[7:]!r}.")
+        base = {**base, "style": preset.get("style") or base["style"], "aesthetics": preset.get("aesthetics"),
+                "preset": origin[7:]}
+    elif origin.startswith("video:"):
+        other = song.video(origin[6:])
+        if other is None:
+            raise HTTPException(status_code=404, detail="That video is not in this song.")
+        base = {**base, **look_of(other, other["format"])}
+    if kind == "edit":
+        base = {**base, "captions": False, "safe_area": False}
+    try:
+        v = song.add_video(fmt, tag, source, kind, look=base, edit={} if kind == "edit" else None)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    song.save()
+    return {"video": _video_row(song, v), **_song_detail(song)}
+
+
+@app.patch("/api/library/songs/{song_id}/videos/{vid}")
+def patch_song_video(song_id: str, vid: str, payload: dict = Body(...)):
+    song = song_or_404(song_id)
+    v = song.video(vid)
+    if v is None:
+        raise HTTPException(status_code=404, detail="Video not found.")
+    if "source" in payload:
+        rel = payload.get("source")
+        if rel:
+            try:
+                target = song.path(rel)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Path must be inside the song folder.")
+            if not target or not target.is_file() or target.suffix.lower() not in library.VIDEO_EXTS:
+                raise HTTPException(status_code=404, detail="Video not found in the song.")
+            v["source"] = song.rel(target)
+        else:
+            v["source"] = None
+    if payload.get("tag") and library.slug_tag(payload["tag"]) != v["tag"]:
+        new_tag = library.slug_tag(payload["tag"])
+        if song.video_export(v):
+            raise HTTPException(status_code=409, detail="This video has an export; its tag can't change.")
+        if song.video(library.video_id(v["format"], new_tag)):
+            raise HTTPException(status_code=409, detail=f"There is already a video tagged {new_tag!r}.")
+        if song.data.get("timings_ref") == v["id"]:
+            song.data["timings_ref"] = library.video_id(v["format"], new_tag)
+        v["tag"], v["id"] = new_tag, library.video_id(v["format"], new_tag)
+    song.save()
+    return {"video": _video_row(song, v), **_song_detail(song)}
+
+
+@app.get("/api/library/songs/{song_id}/videos/{vid}/look")
+def get_video_look(song_id: str, vid: str):
+    song = song_or_404(song_id)
+    v = song.video(vid)
+    if v is None:
+        raise HTTPException(status_code=404, detail="Video not found.")
+    return {"look": look_of(v, v["format"]), "saved": bool(v.get("look")), "format": v["format"]}
+
+
+@app.put("/api/library/songs/{song_id}/videos/{vid}/look")
+def put_video_look(song_id: str, vid: str, payload: dict = Body(...)):
+    """Save (part of) a video's look. Missing keys keep what the video has."""
+    song = song_or_404(song_id)
+    v = song.video(vid)
+    if v is None:
+        raise HTTPException(status_code=404, detail="Video not found.")
+    v["look"] = {**(v.get("look") or {}), **_clean_look(payload, v["format"])}
+    song.save()
+    return {"look": look_of(v, v["format"]), "saved": True}
+
+
+@app.delete("/api/library/songs/{song_id}/videos/{vid}")
+def remove_song_video(song_id: str, vid: str):
+    """Forget a video. Its files (source, exports) stay where they are."""
+    song = song_or_404(song_id)
+    if not song.remove_video(vid):
+        raise HTTPException(status_code=404, detail="Video not found.")
+    if song.data.get("timings_ref") == vid:
+        song.data.pop("timings_ref", None)
+    song.save()
+    return _song_detail(song)
+
+
 def _song_detail(song: library.Song) -> dict:
     footage = [_file_row(song, p) for p in sorted(song.footage_dir.glob("*"))
                if p.is_file() and p.suffix.lower() in library.VIDEO_EXTS and ".part." not in p.name
                and not p.name.startswith(".")] if song.footage_dir.is_dir() else []
     oto = [_file_row(song, p) for p in sorted(song.oto_dir.glob("*.mp4"))] if song.oto_dir.is_dir() else []
     compose = {f: song.rel(song.compose(f)) if song.compose(f) else None for f in FORMATS}
-    in_use = {v for v in compose.values() if v}
+    by_source = {v.get("source"): v for v in song.videos() if v.get("source")}
     clip_files = {c.get("file"): c for c in song.clips()}
     for row in footage:
-        row["role"] = ("compose:" + next(f for f, v in compose.items() if v == row["path"])) \
-            if row["path"] in in_use else ("clip" if row["path"] in clip_files else "untracked")
+        owner_video = by_source.get(row["path"])
+        row["role"] = ("video:" + owner_video["id"]) if owner_video \
+            else ("clip" if row["path"] in clip_files else "untracked")
         row["clip"] = clip_files.get(row["path"])
     exports = {}
     for fmt in FORMATS:
@@ -2035,6 +2256,7 @@ def _song_detail(song: library.Song) -> dict:
         "footage": footage,
         "oto": oto,
         "compose": compose,
+        "videos": [_video_row(song, v) for v in song.videos()],
         "exports": exports,
         "offsets": {f: song.time_offset(f) for f in FORMATS},
     }

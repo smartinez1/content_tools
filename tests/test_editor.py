@@ -243,13 +243,18 @@ class TestEditApi(unittest.TestCase):
         self.assertGreater(float(r.headers["X-Upscale"]), 2.0)
         s = {"start": 0.5, "end": 2.0, "zoom": 1.5}
         self.assertEqual(self.client.put("/api/edit-settings", json={**self.base, "settings": s}).status_code, 200)
-        got = self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"][0]["settings"]
-        self.assertEqual(got, s)
-        clip = library.Song(self.song.folder).clip_for_file("footage/take 1.mp4")
-        self.assertEqual(clip["edit"], s)
-        # saving twice does not duplicate the clip
+        row = self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"][0]
+        self.assertEqual({k: row["settings"][k] for k in s}, s)
+        self.assertEqual((row["settings"]["fx"], row["settings"]["captions"], row["settings"]["safe_area"]),
+                         (False, False, False))
+        # the recording became an edit video of the song, the settings live on it
+        video = library.Song(self.song.folder).video(row["video"])
+        self.assertEqual((video["kind"], video["format"], video["source"]), ("edit", "mobile", "footage/take 1.mp4"))
+        self.assertEqual(video["edit"], s)
+        self.assertEqual(row["video"], "mobile-take-1")
+        # saving twice does not duplicate the video
         self.client.put("/api/edit-settings", json={**self.base, "settings": s})
-        self.assertEqual(len(library.Song(self.song.folder).clips()), 1)
+        self.assertEqual(len(library.Song(self.song.folder).videos()), 1)
 
     def test_export_job_writes_into_the_songs_edits_atomically(self):
         r = self.client.post("/api/edit-export", json={**self.base, "name": "my edit", "settings": {"start": 0, "end": 2}})
@@ -310,7 +315,7 @@ class TestEditApi(unittest.TestCase):
         self.assertEqual(decode(fx).shape[:2], (1920, 1080))
         self.assertGreater(np.abs(decode(fx).astype(int) - decode(self.client.post("/api/edit-frame", json=base)).astype(int)).mean(), 1.0)
         # the match was cached on the clip, the master's position is remembered
-        pos = library.Song(self.song.folder).clip_for_file("footage/take 1.mp4")["song_position"]
+        pos = library.Song(self.song.folder).video("mobile-take-1")["edit"]["song_position"]
         self.assertEqual(pos["master"], "song.wav")
 
     def test_frame_says_whether_a_lyric_is_on_screen(self):
