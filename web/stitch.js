@@ -1,7 +1,7 @@
 // Stitch tab: join the ranges of a long Oto export into one video (stitch_segments.py).
 // Self-contained; it only reacts to the "ct:tab" event snippets.js fires when the tab changes.
 (() => {
-  const $ = (id) => document.getElementById(id);
+  const { $ } = Ct;
   const els = {
     video: $("stitchVideo"),
     nowPlaying: $("stitchNowPlaying"),
@@ -45,11 +45,7 @@
     return `${m}:${(t - m * 60).toFixed(2).padStart(5, "0")}`;
   }
 
-  function el(tag, props = {}, ...kids) {
-    const node = Object.assign(document.createElement(tag), props);
-    kids.forEach((k) => node.append(k));
-    return node;
-  }
+  const { el } = Ct;
 
   // ---------------- loading ----------------
   const song = () => (typeof currentSong !== "undefined" ? currentSong : null);

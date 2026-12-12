@@ -2,7 +2,7 @@
 // the inbox, set the phone / YouTube versions. Talks to /api/library/*; the header's song picker
 // (app.js) decides which song is selected and fires "ct:song".
 (() => {
-  const $ = (id) => document.getElementById(id);
+  const { $ } = Ct;
   const els = {
     newName: $("songsNewName"), newRelease: $("songsNewRelease"), btnCreate: $("btnSongsCreate"), createNote: $("songsCreateNote"),
     grid: $("songsGrid"), count: $("songsCount"), inbox: $("songsInbox"), inboxMeta: $("songsInboxMeta"),
@@ -38,7 +38,6 @@
     const note = el("div", { className: "lines-meta", textContent: "analysing the master..." });
     box.append(note);
     els.master.append(box);
-    const mmss = (d) => `${Math.floor(d / 60)}:${String(Math.round(d % 60)).padStart(2, "0")}`;
     let a;
     try {
       a = detail.analysis || (await api(`/api/library/songs/${q(detail.id)}/analysis`));
@@ -70,7 +69,7 @@
       box.replaceChildren(
         el("div", { className: "analysis-row" }, el("span", { textContent: "Tempo" }), bpm, el("span", { textContent: "BPM" }), half, twice,
           el("span", { textContent: "Key" }), key,
-          el("span", { className: "lines-meta", textContent: [a.duration ? mmss(a.duration) : null, a.lufs != null ? `${a.lufs.toFixed(1)} LUFS` : null].filter(Boolean).join(" · ") })),
+          el("span", { className: "lines-meta", textContent: [a.duration ? Ct.dur(a.duration) : null, a.lufs != null ? `${a.lufs.toFixed(1)} LUFS` : null].filter(Boolean).join(" · ") })),
         el("div", { className: "lines-meta", textContent: detected ? `Edited by hand (${detected}).` : "Detected from the master; correct it if it is wrong. The producer tag and the Edit tab use these values." }),
         reset
       );
@@ -78,27 +77,13 @@
     draw();
   }
 
-  function el(tag, props = {}, ...kids) {
-    const node = Object.assign(document.createElement(tag), props);
-    kids.forEach((k) => node.append(k));
-    return node;
-  }
+  const { el, api } = Ct;
   const btn = (label, title, fn, cls = "btn-tiny") => {
     const b = el("button", { className: cls, textContent: label, title, type: "button" });
     b.addEventListener("click", fn);
     return b;
   };
-  async function api(url, opts = {}) {
-    const res = await fetch(url, {
-      ...opts,
-      headers: opts.body && !(opts.body instanceof File) ? { "Content-Type": "application/json", ...(opts.headers || {}) } : opts.headers,
-      body: opts.body && !(opts.body instanceof File) && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body,
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
-    return body;
-  }
-  const fmtDur = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(0).padStart(2, "0")}`;
+  const fmtDur = Ct.dur;
 
   // ---------------- library ----------------
   async function loadLibrary() {

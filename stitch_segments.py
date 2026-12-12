@@ -39,26 +39,14 @@ import wave
 from array import array
 from pathlib import Path
 
+from media import find_ffmpeg
+
 SR = 48000
 
 
 class Cancelled(Exception):
     """The caller asked to stop."""
 
-
-def find_ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
-
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
-        sys.exit(
-            "ffmpeg not found. Install it with 'brew install ffmpeg' "
-            "or 'pip install imageio-ffmpeg'."
-        )
 
 
 def natural_key(path: Path):

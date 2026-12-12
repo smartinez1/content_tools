@@ -23,12 +23,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import audio_analysis
+from media import afade, find_ffmpeg, probe
 from video_fx import (
     apply_chromatic_aberration,
     apply_fuzzed_glitch,
     build_scanline_mask,
-    extract_audio_from_video,
-    find_ffmpeg,
 )
 
 TRANSITIONS = ("static", "glitch", "crt_off", "fade")  # also the order they are applied in
@@ -308,6 +308,19 @@ def card_frame(card: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return np.clip(card.astype(np.float32) * flicker + noise, 0, 255).astype(np.uint8)
 
 
+def card_frame_at(card: np.ndarray, t: float, seconds: float, fx_in, fx_out, fx_seconds: float,
+                  rng: np.random.Generator) -> np.ndarray:
+    """The logo / end card ``t`` seconds into a ``seconds`` long show: grain and flicker, ``fx_in`` effects
+    while it appears (first ``fx_seconds``) and ``fx_out`` effects while it goes (last ``fx_seconds``)."""
+    frame = card_frame(card, rng)
+    if fx_in and t < fx_seconds:
+        frame = apply_transitions(frame, fx_in, 1.0 - t / fx_seconds, rng)
+    left = seconds - t
+    if fx_out and left < fx_seconds:
+        frame = apply_transitions(frame, fx_out, 1.0 - left / fx_seconds, rng)
+    return frame
+
+
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
@@ -327,51 +340,33 @@ def compose_frame(t: float, source_frame, card: np.ndarray, cfg: SnippetConfig, 
         if cfg.fade_in and t < cfg.fade_in_seconds:  # picture rises from black with the audio
             frame = (frame * _ease(t / cfg.fade_in_seconds)).astype(np.uint8)
         return frame
-    frame = card_frame(card, rng)
-    into = t - cfg.clip_duration
-    if cfg.transitions and into < CARD_INTRO:
-        frame = apply_transitions(frame, cfg.transitions, 1.0 - into / CARD_INTRO, rng)
-    return frame
+    return card_frame_at(card, t - cfg.clip_duration, cfg.card_duration, cfg.transitions, (), CARD_INTRO, rng)
 
 
 def _probe(video: Path) -> tuple[float, int, int, float]:
-    cap = cv2.VideoCapture(str(video))
-    if not cap.isOpened():
-        raise RuntimeError(f"Cannot open video {video}")
-    try:
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        total = (int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1) / fps
-    finally:
-        cap.release()
-    return fps, w, h, total
+    """``(fps, width, height, seconds)`` of a video."""
+    info = probe(video)
+    return info["fps"], info["width"], info["height"], info["duration"]
 
 
-def detect_beats(video: Path, t0: float, t1: float) -> np.ndarray:
-    """Beat times (seconds in the source video) between about ``t0`` and ``t1``; empty if unclear."""
+@functools.lru_cache(maxsize=8)
+def _grid(path: str, _mtime: int, bpm_hint: float | None, cache_dir: str | None) -> tuple:
+    g = audio_analysis.beat_grid(Path(path), Path(cache_dir) if cache_dir else None, bpm_hint)
+    return tuple(g["beats"])
+
+
+def detect_beats(video: Path, t0: float, t1: float, bpm_hint: float | None = None,
+                 cache_dir: Path | None = None) -> np.ndarray:
+    """Beat times (seconds in the source video) between about ``t0`` and ``t1``; empty if unclear.
+
+    The same steady beat grid the Edit tab uses (``audio_analysis.beat_grid``); ``bpm_hint`` is a tempo
+    set by hand, which the grid then follows instead of the detected one.
+    """
     try:
-        stat = video.stat()
-        return _detect_beats(str(video), stat.st_mtime_ns, round(t0, 1), round(t1, 1))
+        beats = np.asarray(_grid(str(video), video.stat().st_mtime_ns, bpm_hint, str(cache_dir) if cache_dir else None))
     except Exception:  # no audio track, librosa trouble...: just don't sync
         return np.zeros(0)
-
-
-@functools.lru_cache(maxsize=16)
-def _detect_beats(path: str, _mtime: int, t0: float, t1: float) -> np.ndarray:
-    import librosa
-
-    lo = max(0.0, t0 - 4.0)  # context either side makes the tempo estimate steadier
-    tmp = Path(tempfile.mkdtemp(prefix="beats_"))
-    try:
-        wav = extract_audio_from_video(Path(path), tmp / "a.wav", lo, (t1 + 4.0) - lo)
-        y, sr = librosa.load(str(wav), sr=22050, mono=True)
-        if len(y) < sr * 3:
-            return np.zeros(0)
-        _tempo, frames = librosa.beat.beat_track(y=y, sr=sr)
-        return librosa.frames_to_time(frames, sr=sr) + lo
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    return beats[(beats >= t0 - 4.0) & (beats <= t1 + 4.0)]
 
 
 def sync_to_beats(video: Path, cfg: SnippetConfig, beats: np.ndarray | None = None) -> SnippetConfig:
@@ -432,7 +427,7 @@ def _audio_filter(cfg: SnippetConfig, total: float, offset: float = 0.0) -> str:
     """
     parts = []
     if cfg.fade_in and offset <= 0:
-        parts.append(f"afade=t=in:st=0:d={cfg.fade_in_seconds:.3f}:curve=qsin")
+        parts.append(afade("in", 0.0, cfg.fade_in_seconds, "qsin"))
     if cfg.music_under_card:
         d = max(0.1, min(cfg.music_fade_out, total - offset))
         st = max(0.0, total - d)
@@ -442,7 +437,7 @@ def _audio_filter(cfg: SnippetConfig, total: float, offset: float = 0.0) -> str:
     st = max(0.0, st - offset)
     total -= offset
     parts.append(_lowpass_stages(st, d))
-    parts.append(f"afade=t=out:st={st:.3f}:d={d:.3f}:curve=qsin")
+    parts.append(afade("out", st, d, "qsin"))
     # keep the audio exactly as long as the video (silence under the card if the source ends)
     parts.append(f"apad=whole_dur={total:.3f}")
     return ",".join(parts)
@@ -459,6 +454,7 @@ def render_snippet(
     max_width: int | None = None,
     preset: str = "medium",
     crf: int = 16,
+    beats: np.ndarray | None = None,
 ) -> Path:
     """Render the snippet (clip + transition + end card) to ``output``.
 
@@ -472,7 +468,7 @@ def render_snippet(
         raise RuntimeError("The end time must be after the start time")
     if cfg.start >= src_total:
         raise RuntimeError(f"Start {cfg.start:.2f}s is past the end of the video ({src_total:.2f}s)")
-    synced = sync_to_beats(video, cfg)
+    synced = sync_to_beats(video, cfg, beats)
     if synced.end <= src_total:
         cfg = synced
 
@@ -569,10 +565,10 @@ def render_snippet(
 
 
 def render_snippet_frame(
-    video: Path, t: float, cfg: SnippetConfig, logo_path: Path | None = None
+    video: Path, t: float, cfg: SnippetConfig, logo_path: Path | None = None, beats: np.ndarray | None = None
 ) -> np.ndarray:
     """One output frame at snippet time ``t`` (clip, transition or end card) for quick checks."""
-    cfg = sync_to_beats(video, cfg)
+    cfg = sync_to_beats(video, cfg, beats)
     _fps, w, h, _total = _probe(video)
     t = min(max(0.0, float(t)), max(0.0, cfg.total_duration - 1e-3))
     card = build_end_card(w, h, logo_path, cfg.release_text)

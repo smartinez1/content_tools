@@ -151,7 +151,7 @@ class TestStitchEndToEnd(unittest.TestCase):
         self.assertAlmostEqual(job["result"]["seconds"], 3.0, delta=0.2)
         self.assertEqual(job["result"]["output"], str(out))
         # the joined video is now the song's YouTube version, and is not a piece of the next scan
-        self.assertEqual(library.Song(self.song.folder).compose("youtube"), out.resolve())
+        self.assertEqual((lambda s: s.video_source(s.default_video("youtube")))(library.Song(self.song.folder)), out.resolve())
         groups = self.client.get("/api/stitch-sources", params={"song": "song"}).json()["groups"]
         self.assertEqual(len(groups[0]["segments"]), 3)
         self.assertTrue(groups[0]["targets"]["youtube"]["exists"])

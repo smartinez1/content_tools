@@ -61,7 +61,7 @@ def add_song(root: Path, name: str, *, lyrics: str | None = None, master: bool =
     for fmt, size in (compose or {}).items():
         rel = f"footage/{name} - Compose.mp4" if fmt == "mobile" else f"footage/{name} - Compose 4K.mp4"
         make_video(song.folder / rel, size)
-        song.set_compose(fmt, rel)
+        song.set_video_source(song.ensure_default_video(fmt), rel)
     for fmt, size in (lyric_videos or {}).items():
         make_video(song.exports_dir(fmt) / f"{name} - lyrics.mp4", size)
     if timings is not None:

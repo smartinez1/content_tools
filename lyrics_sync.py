@@ -39,6 +39,12 @@ from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
+from media import (  # noqa: F401 (find_ffmpeg is re-exported for the other modules)
+    decode_mono,
+    find_ffmpeg,
+)
+from media import duration as media_duration
+
 PROJECT_ROOT = Path(os.environ.get("LYRICS_PROJECT_ROOT", Path(__file__).resolve().parent.parent))
 LYRICS_DIR = PROJECT_ROOT / "lyrics"
 AUDIO_DIR = PROJECT_ROOT / "wav_files"
@@ -102,18 +108,6 @@ def hex_to_ass_color(color_str: str, default_alpha: int = 0) -> str:
     else:
         return "&H00FFFFFF"
     return f"&H{a:02X}{b:02X}{g:02X}{r:02X}"
-
-
-def find_ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
-
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
-        sys.exit("ffmpeg not found. Install it with 'brew install ffmpeg' or 'pip install imageio-ffmpeg'.")
 
 
 def put_ffmpeg_on_path() -> str:
@@ -651,20 +645,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + "\n".join(dialogues) + "\n"
 
 
-def _decode_mono(ffmpeg: str, media: Path, seconds: float, sr: int):
-    """First ``seconds`` of a file's audio as mono float32 at ``sr`` Hz."""
-    import numpy as np
-
-    proc = subprocess.run(
-        [ffmpeg, "-v", "error", "-i", str(media), "-t", f"{seconds:.3f}", "-vn", "-ac", "1",
-         "-ar", str(sr), "-f", "f32le", "-"],
-        capture_output=True,
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError(f"Could not read the audio of {media.name}")
-    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
-
-
 def estimate_offset(reference: Path, other: Path, seconds: float = 60.0, max_lag: float = 30.0,
                     sr: int = 8000) -> dict:
     """How much later (+) or earlier (-) ``other`` plays the same song than ``reference``.
@@ -677,9 +657,8 @@ def estimate_offset(reference: Path, other: Path, seconds: float = 60.0, max_lag
     import numpy as np
     from scipy.signal import correlate, correlation_lags
 
-    ffmpeg = find_ffmpeg()
-    a = _decode_mono(ffmpeg, reference, seconds, sr)
-    b = _decode_mono(ffmpeg, other, seconds, sr)
+    a = decode_mono(reference, sr, length=seconds)
+    b = decode_mono(other, sr, length=seconds)
     n = min(len(a), len(b))
     if n < sr:
         raise RuntimeError("Not enough audio to compare (need at least a second).")
@@ -700,25 +679,10 @@ def estimate_offset(reference: Path, other: Path, seconds: float = 60.0, max_lag
 
 
 def get_duration(video: Path) -> float:
-    try:
-        import av
-
-        with av.open(str(video)) as container:
-            if container.duration:
-                return float(container.duration) / av.time_base
-    except Exception:
-        pass
-    ffmpeg = find_ffmpeg()
-    output = subprocess.run(
-        [ffmpeg, "-hide_banner", "-i", str(video)],
-        capture_output=True,
-        text=True,
-    ).stderr
-    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", output)
-    if not match:
+    seconds = media_duration(video)
+    if not seconds:
         raise RuntimeError(f"Could not determine duration of {video}")
-    hours, minutes, seconds = match.groups()
-    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    return seconds
 
 
 def verify_ffmpeg_has_ass(ffmpeg_exe: str | None = None) -> bool:
@@ -1008,7 +972,7 @@ def main():
         entry = library.Library(PROJECT_ROOT).get(args.song)
         if entry is None:
             sys.exit(f"No song {args.song!r} in {PROJECT_ROOT / library.SONGS_DIRNAME} (create it in the Songs tab).")
-        video = args.video or entry.compose("mobile")
+        video = args.video or entry.video_source(entry.default_video("mobile"))
         if video is None:
             sys.exit(f"{entry.name!r} has no mobile video (set one in the Songs tab).")
         video = video.expanduser().resolve()

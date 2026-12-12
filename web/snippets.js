@@ -1,7 +1,7 @@
 // Snippets tab: cut a rendered "<song> - lyrics.mp4", close with a transition + the end card.
 // Self-contained; it only shares the preview modal (#previewPanel / #previewVideo) with app.js.
 (() => {
-  const $ = (id) => document.getElementById(id);
+  const { $ } = Ct;
   const els = {
     layoutStudio: document.querySelector("main.studio-layout:not(.snippet-layout)"),
     layoutSnip: $("snipLayout") || $("snippetLayout"),
@@ -156,22 +156,9 @@
     saveSettings();
   }
 
-  function renderChips() {
-    els.transitions.innerHTML = "";
-    (window.__snipTransitionList || []).forEach((t) => {
-      const chip = document.createElement("button");
-      chip.className = "chip" + (transitions.has(t.id) ? " on" : "");
-      chip.textContent = t.label;
-      chip.dataset.id = t.id;
-      chip.addEventListener("click", () => {
-        if (transitions.has(t.id)) transitions.delete(t.id);
-        else transitions.add(t.id);
-        chip.classList.toggle("on", transitions.has(t.id));
-        hideFrame();
-        saveSettings();
-      });
-      els.transitions.appendChild(chip);
-    });
+  async function renderChips() {
+    const list = await Ct.transitions().catch(() => []);
+    Ct.chips(els.transitions, list, transitions, () => { hideFrame(); saveSettings(); });
   }
 
   // ---------------- loading ----------------
@@ -182,7 +169,6 @@
       const data = await res.json();
       sources = data.songs || [];
       defaults = data.defaults;
-      window.__snipTransitionList = data.transitions || [];
       els.song.innerHTML = "";
       if (!sources.length) {
         els.song.innerHTML = '<option value="">No rendered videos yet</option>';

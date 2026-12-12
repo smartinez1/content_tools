@@ -2,25 +2,11 @@
 """Convert a .mov video to a .mp4 (H.264/AAC) using ffmpeg."""
 
 import argparse
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-
-def find_ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
-
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
-        sys.exit(
-            "ffmpeg not found. Install it with 'brew install ffmpeg' "
-            "or 'pip install imageio-ffmpeg'."
-        )
+from media import find_ffmpeg
 
 
 def convert(input_path: Path, output_path: Path, crf: int, preset: str) -> None:

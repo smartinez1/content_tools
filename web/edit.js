@@ -3,7 +3,7 @@
 // Self-contained; it reacts to the "ct:tab" event snippets.js fires when the tab changes, reuses
 // reelsSvg() / styleState / aestheticState from app.js and RangeStrip from rangestrip.js.
 (() => {
-  const $ = (id) => document.getElementById(id);
+  const { $ } = Ct;
   const { fmt, parseTime } = RangeStrip;
   const els = {
     video: $("editVideo"), wrap: $("editVideoWrap"), crop: $("editCrop"), region: $("editRegion"), noVideo: $("editNoVideo"),
@@ -148,20 +148,48 @@
       : !data?.master ? "Lyrics need the song's master (add it in the Songs tab)." : "Lyrics need timings: run Re-align in the Studio.";
   }
 
-  function settings() {
-    return {
-      start: tval(els.start),
-      end: tval(els.end),
-      cx: st.cx, cy: st.cy, zoom: Number(els.zoom.value) || 1,
-      region: st.region || fullRegion(),
-      framing: framing(), fit_y: Number(els.fitY.value),
-      audio: audioMode(),
-      fade_in: Number(els.fadeIn.value) || 0, fade_out: Number(els.fadeOut.value) || 0,
-      fx: els.fx.checked, captions: els.captions.checked, safe_area: els.safeArea.checked,
-      lyrics_nudge: Number(els.nudge.value) || 0,
-      beat_lock: els.beatLock.checked, beat_grid: Number(els.beatGrid.value) || 1,
-      brand_logo_in: els.logoIn.checked, brand_logo_out: els.logoOut.checked, brand_tag: els.tagOn.checked,
-    };
+  // One row per saved setting: how to read it off the page and how to put a saved value back. The
+  // defaults come from the server (editor.EDIT_DEFAULTS, sent as data.edit_schema).
+  const num = (el, fallback = 0) => ({ get: () => (Number(el.value) || fallback), set: (v) => { el.value = v; } });
+  const check = (el) => ({ get: () => el.checked, set: (v) => { el.checked = !!v; } });
+  const radios = (name) => ({
+    get: () => document.querySelector(`input[name="${name}"]:checked`)?.value,
+    set: (v) => { const r = document.querySelector(`input[name="${name}"][value="${v}"]`); if (r) r.checked = true; },
+  });
+  const FIELDS = [
+    { key: "start", get: () => tval(els.start), set: (v) => { els.start.value = fmt(v ?? 0); } },
+    { key: "end", get: () => tval(els.end), set: (v) => { els.end.value = fmt(v ?? cur.duration); } },
+    { key: "cx", get: () => st.cx, set: (v) => { st.cx = v; } },
+    { key: "cy", get: () => st.cy, set: (v) => { st.cy = v; } },
+    {
+      key: "region", get: () => st.region || fullRegion(),
+      set: (v) => {
+        const remembered = data?.edit_defaults?.regions?.[`${cur.width}x${cur.height}`];
+        st.region = Array.isArray(v) ? [...v] : Array.isArray(remembered) ? [...remembered] : fullRegion();
+      },
+    },
+    { key: "zoom", ...num(els.zoom, 1) },
+    { key: "fit_y", get: () => Number(els.fitY.value), set: (v) => { els.fitY.value = v; } },
+    { key: "framing", ...radios("editFraming") },
+    { key: "audio", ...radios("editAudio") },
+    { key: "fade_in", ...num(els.fadeIn) },
+    { key: "fade_out", ...num(els.fadeOut) },
+    { key: "lyrics_nudge", ...num(els.nudge) },
+    { key: "beat_lock", ...check(els.beatLock) },
+    { key: "beat_grid", ...num(els.beatGrid, 1), set: (v) => { els.beatGrid.value = String(v); } },
+    { key: "brand_logo_in", ...check(els.logoIn) },
+    { key: "brand_logo_out", ...check(els.logoOut) },
+    { key: "brand_tag", ...check(els.tagOn) },
+    // the toggles of the video's look (saved with the look, not with the edit block)
+    { key: "fx", ...check(els.fx), look: true },
+    { key: "captions", ...check(els.captions), look: true },
+    { key: "safe_area", ...check(els.safeArea), look: true },
+  ];
+  const settings = () => Object.fromEntries(FIELDS.map((f) => [f.key, f.get()]));
+  function applySettings(sv) {
+    const schema = data?.edit_schema || {};
+    st = { cx: 0.5, cy: 0.5, region: null };
+    FIELDS.forEach((f) => f.set(sv[f.key] ?? schema[f.key] ?? (f.look ? false : null)));
   }
 
   // ---------------- beat lock ----------------
@@ -233,9 +261,7 @@
     if (!target) { showBeatInfo(""); return; }
     showBeatInfo("finding the beat...");
     try {
-      const r = await fetch(`/api/edit-beats?song=${encodeURIComponent(song())}&path=${encodeURIComponent(target.path)}`);
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
-      const g = await r.json();
+      const g = await Ct.api(`/api/edit-beats?song=${encodeURIComponent(song())}&path=${encodeURIComponent(target.path)}`);
       if (seq !== beatSeq || cur !== target) return;
       beats = g.beats || [];
       beatsFromHint = !!g.from_hint;
@@ -299,8 +325,7 @@
       if (!r.ok) throw new Error();
       const a = await r.json();
       if (song() !== name) return;
-      els.songMeta.textContent = [a.bpm ? `Song ${a.bpm} BPM` : "Song tempo unclear", a.key ? `${a.key}${a.override?.key ? " (edited)" : ""}` : "key unknown", a.duration ? fmt(a.duration).replace(/\.\d+$/, "") : null]
-        .filter(Boolean).join(" · ");
+      els.songMeta.textContent = Ct.analysisLine(a);
     } catch (_) { els.songMeta.textContent = ""; }
   }
 
@@ -448,32 +473,8 @@
     els.wrap.hidden = !src;
     if (!src) { els.info.textContent = "Pick a recording on the right."; els.video.removeAttribute("src"); drawOverlay(); return; }
     try { localStorage.setItem(`${SOURCE_KEY}.${song()}`, src.path); } catch (_) { /* ignore */ }
-    const sv = src.settings || {};
-    const remembered = data?.edit_defaults?.regions?.[`${src.width}x${src.height}`];
-    st = {
-      cx: sv.cx ?? 0.5, cy: sv.cy ?? 0.5,
-      region: Array.isArray(sv.region) ? [...sv.region] : Array.isArray(remembered) ? [...remembered] : fullRegion(),
-    };
-    els.zoom.value = sv.zoom ?? 1;
-    els.fitY.value = sv.fit_y ?? 0.5;
-    const fr = document.querySelector(`input[name="editFraming"][value="${sv.framing === "fit" ? "fit" : "fill"}"]`);
-    if (fr) fr.checked = true;
-    els.start.value = fmt(sv.start ?? 0);
-    els.end.value = fmt(sv.end ?? src.duration);
-    els.fadeIn.value = sv.fade_in ?? 0;
-    els.fadeOut.value = sv.fade_out ?? 0;
-    els.fx.checked = !!sv.fx;
-    els.captions.checked = !!sv.captions;
-    els.safeArea.checked = !!sv.safe_area;
-    els.nudge.value = sv.lyrics_nudge ?? 0;
-    els.beatLock.checked = sv.beat_lock !== false; // on unless switched off for this video
-    els.beatGrid.value = String(sv.beat_grid ?? 1);
-    els.logoIn.checked = sv.brand_logo_in !== false; // logo cards and the tag are on unless switched off
-    els.logoOut.checked = sv.brand_logo_out !== false;
-    els.tagOn.checked = sv.brand_tag !== false;
+    applySettings(src.settings || {});
     els.lookSummary.textContent = describeLook();
-    const radio = document.querySelector(`input[name="editAudio"][value="${sv.audio || "recording"}"]`);
-    if (radio) radio.checked = true;
     els.name.value = src.output_name || `${src.name.replace(/\.[^.]+$/, "")} - edit`;
     els.info.textContent = `${src.width}x${src.height} @ ${src.fps} fps, ${src.duration.toFixed(1)} s, ${src.size_mb} MB` +
       (src.has_audio ? "" : ", no sound");

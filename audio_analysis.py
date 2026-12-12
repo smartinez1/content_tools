@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
-import tempfile
 from pathlib import Path
 
 import numpy as np
 
-from video_fx import extract_audio_from_video
+from media import (  # noqa: F401 (measure_lufs: the analysis' loudness lives here)
+    decode_mono,
+    measure_lufs,
+)
 
 SR = 22050
 NOTES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -26,16 +27,8 @@ MIN_BEATS = 8
 MAX_GRID_ERROR = 0.05  # s: beats further than this from a steady grid mean the tempo is not steady
 
 
-def _load(path: Path):
-    import librosa
-
-    tmp = Path(tempfile.mkdtemp(prefix="analysis_"))
-    try:
-        wav = extract_audio_from_video(path, tmp / "a.wav")
-        y, _ = librosa.load(str(wav), sr=SR, mono=True)
-        return y
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+def _load(path: Path) -> np.ndarray:
+    return decode_mono(path, SR)
 
 
 def _tempo_of(value) -> float:
@@ -77,9 +70,7 @@ def analyse_track(path: Path) -> dict:
     k = detect_key(y)
     if k:
         out.update(key=k["key"], key_confidence=k["confidence"])
-    # loudness: RMS in dBFS (a rough guide, not a LUFS measurement)
-    rms = float(np.sqrt(np.mean(np.square(y)))) if len(y) else 0.0
-    out["loudness_db"] = round(float(20 * np.log10(rms)), 1) if rms > 0 else None
+    out["lufs"] = measure_lufs(path)
     return out
 
 

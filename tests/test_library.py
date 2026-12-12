@@ -83,11 +83,11 @@ class TestLibrary(unittest.TestCase):
         touch(s.folder / "a.wav")
         s.data["master"] = "a.wav"
         self.assertEqual(s.master, (s.folder / "a.wav").resolve())
-        s.set_time_offset("youtube", -0.04)
+        s.set_video_offset(s.ensure_default_video("youtube"), -0.04)
         s.save()
         again = self.lib.get("a")
-        self.assertEqual(again.time_offset("youtube"), -0.04)
-        self.assertEqual(again.time_offset("mobile"), 0.0)
+        self.assertEqual(again.video_offset(again.default_video("youtube")), -0.04)
+        self.assertEqual(again.video_offset(again.default_video("mobile")), 0.0)
         self.assertEqual(again.timings_path, s.folder / "a - timings.json")
 
     def test_clips_and_untracked_footage(self):
@@ -173,8 +173,8 @@ class TestMigration(unittest.TestCase):
         s = lib.get("rudio blanco")  # the alias finds it
         self.assertEqual(s.name, "ruido blanco")
         self.assertTrue(s.master and s.lyrics and s.timings)
-        self.assertTrue(s.compose("mobile") and s.compose("youtube"))
-        self.assertEqual(s.time_offset("youtube"), -0.04)
+        self.assertTrue(s.video_source(s.default_video("mobile")) and s.video_source(s.default_video("youtube")))
+        self.assertEqual(s.video_offset(s.default_video("youtube")), -0.04)
         self.assertFalse((self.root / "wav_files").exists())
         self.assertTrue((self.root / "sm_content" / "mystery.mp4").is_file())  # unrecognised stays
         # every original file is somewhere new, none lost

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from helpers import add_song, use_project
 
 import lyrics_sync_ui as ui
+import routes_snippets
 
 
 class LibraryCase(unittest.TestCase):
@@ -61,7 +62,7 @@ class TestSongList(LibraryCase):
 
     def test_song_json_pointing_at_a_missing_file_reports_none(self):
         song = ui.lib().get("other")
-        song.set_compose("mobile", "footage/gone.mp4")
+        song.set_video_source(song.ensure_default_video("mobile"), "footage/gone.mp4")
         song.save()
         other = {s["name"]: s for s in ui.get_songs()["songs"]}["other"]
         self.assertIsNone(other["video_path"])
@@ -77,12 +78,12 @@ class TestSnippetSources(LibraryCase):
         self.addCleanup(patcher.stop)
 
     def test_only_rendered_lyric_videos_are_sources(self):
-        data = ui.snippet_sources()
+        data = routes_snippets.snippet_sources()
         self.assertEqual([s["name"] for s in data["songs"]], ["song"])
         self.assertEqual(data["songs"][0]["duration"], 42.0)
 
     def test_sources_follow_the_format(self):
-        self.assertEqual(ui.snippet_sources("youtube")["songs"], [])
+        self.assertEqual(routes_snippets.snippet_sources("youtube")["songs"], [])
 
 
 class TestDefaultLogo(unittest.TestCase):
