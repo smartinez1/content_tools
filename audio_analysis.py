@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,14 @@ _MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2
 _MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 MIN_BEATS = 8
 MAX_GRID_ERROR = 0.05  # s: beats further than this from a steady grid mean the tempo is not steady
+
+
+def transpose_key(key: str | None, semitones: int) -> str | None:
+    """``"A minor"`` moved up ``semitones`` -> ``"B minor"`` (``None`` stays ``None``)."""
+    m = re.match(r"^\s*([A-G]#?)\s+(major|minor)\s*$", key or "", re.I)
+    if not m:
+        return key
+    return f"{NOTES[(NOTES.index(m.group(1).upper()) + int(semitones)) % 12]} {m.group(2).lower()}"
 
 
 def _load(path: Path) -> np.ndarray:

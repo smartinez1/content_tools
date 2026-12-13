@@ -56,10 +56,14 @@ def _fmt_stamp(t: float) -> str:
 
 
 def _snippet_beats(payload: dict, video: Path, cfg: SnippetConfig):
-    """The beat grid snippets snap to: the one the Edit tab uses, following a tempo set by hand for the song."""
+    """The beat grid snippets snap to: the one the Edit tab uses, following a tempo set by hand for the song (or the
+    tempo of the song version the video plays)."""
     owner = ui.lib().get(payload.get("song_name") or "")
     a = (owner.analysis or {}) if owner else {}
     hint = a["bpm"] if (a.get("override") or {}).get("bpm") else None
+    ver = owner.video_version(owner.video(payload.get("video"))) if owner and payload.get("video") else None
+    if ver:  # the export already plays at the version's tempo
+        hint = ver["bpm"]
     return detect_beats(video, cfg.start, cfg.end, hint, ui.data_dir() / "beats")
 
 

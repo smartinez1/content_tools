@@ -22,6 +22,8 @@ from lyrics_sync import (
     video_encode_args,
 )
 from media import decode_mono, fade_filters, find_ffmpeg, probe  # noqa: F401 (probe is re-exported)
+from warp import audio_args, warp_timings
+from warp import video_filter as warp_video_filter
 
 OUT_W, OUT_H = 1080, 1920
 OUT_FPS = 60
@@ -209,24 +211,27 @@ def frame_image(src: Path, t: float, s: dict, info: dict, *, ass_file: Path | No
     return proc.stdout
 
 
-def lyric_state(timings_file: Path, time_offset: float, local_t: float) -> dict:
+def lyric_state(timings_file: Path, time_offset: float, local_t: float, ratio: float = 1.0) -> dict:
     """Is a lyric line on screen at clip time ``local_t``? ``next`` is when the next one starts (clip
     time), so the UI can say "nothing is sung here, the next line is at 0:07"."""
     lines = json.loads(Path(timings_file).read_text(encoding="utf-8"))
-    spans = sorted((float(ln["start"]) + time_offset - 0.15, float(ln["end"]) + time_offset + 0.25,
-                    float(ln["start"]) + time_offset) for ln in lines)
+    spans = sorted(((float(ln["start"]) + time_offset) / ratio - 0.15, (float(ln["end"]) + time_offset) / ratio + 0.25,
+                    (float(ln["start"]) + time_offset) / ratio) for ln in lines)
     active = any(a <= local_t <= b for a, b, _ in spans)
     upcoming = [start for _, _, start in spans if start > local_t]
     return {"active": active, "next": round(min(upcoming), 2) if upcoming else None}
 
 
 def lyrics_ass(timings_file: Path, style: dict | None, length: float, *, time_offset: float,
-               safe_area=None, ref: tuple[int, int] | None = None) -> str:
+               safe_area=None, ref: tuple[int, int] | None = None, ratio: float = 1.0) -> str:
     """ASS text for a clip: the song's lyric lines moved by ``time_offset`` so that clip time 0 is the
     clip's in point. Same builder (and safe-area handling) as the Studio render."""
     ref = ref or FORMATS["mobile"]["ref"]
     lines = json.loads(Path(timings_file).read_text(encoding="utf-8"))
     st = CaptionStyle.from_dict(style or {})
+    if ratio != 1.0:  # a song version: the lines move to output time, the caption offset stays 0
+        lines = warp_timings(lines, float(time_offset), ratio)
+        time_offset = 0.0
     st.time_offset = float(time_offset)
     return build_ass(lines, length, width=ref[0], height=ref[1], style=safe_area_style(st, safe_area, ref))
 
@@ -276,7 +281,7 @@ def find_in_master(master: Path, clip: Path, *, clip_start: float = 0.0, seconds
 # from here (``/api/edit-sources`` -> ``edit_schema``), so a new setting is added in one place plus its control.
 EDIT_DEFAULTS = {
     "start": 0.0, "end": None, "region": None, "framing": "fill", "fit_y": 0.5, "cx": 0.5, "cy": 0.5, "zoom": 1.0,
-    "audio": "recording", "fade_in": 0.0, "fade_out": 0.0, "lyrics_nudge": 0.0,
+    "audio": "recording", "version": None, "fade_in": 0.0, "fade_out": 0.0, "lyrics_nudge": 0.0,
     "beat_lock": True, "beat_grid": 1.0,
     "brand_logo_in": True, "brand_logo_out": True, "brand_tag": True,
 }
@@ -301,6 +306,9 @@ def normalise_settings(raw: dict, info: dict) -> dict:
     if end <= start:
         end = duration
     audio = raw.get("audio") if raw.get("audio") in ("recording", "master", "mute") else "recording"
+    version = str(raw.get("version"))[:60] if raw.get("version") else None
+    if version:  # a song version is the only sound: never the recording's own
+        audio = "version"
     look = raw.get("look") if isinstance(raw.get("look"), dict) else {}
     return {
         "start": start,
@@ -312,6 +320,7 @@ def normalise_settings(raw: dict, info: dict) -> dict:
         "cy": num("cy", EDIT_DEFAULTS["cy"], 0.0, 1.0),
         "zoom": num("zoom", EDIT_DEFAULTS["zoom"], 1.0, MAX_ZOOM),
         "audio": audio,
+        "version": version,
         "master": raw.get("master") or None,
         "fade_in": num("fade_in", EDIT_DEFAULTS["fade_in"], 0.0, 10.0),
         "fade_out": num("fade_out", EDIT_DEFAULTS["fade_out"], 0.0, 10.0),
@@ -332,7 +341,7 @@ def normalise_settings(raw: dict, info: dict) -> dict:
 def export(src: Path, output: Path, settings: dict, info: dict, *, master: Path | None = None,
            master_position: float | None = None, on_progress=None, cancel_check=None,
            ass_file: Path | None = None, safe_area=None, fx_config=None,
-           out_w: int = OUT_W, out_h: int = OUT_H, fast: bool = False) -> dict:
+           out_w: int = OUT_W, out_h: int = OUT_H, fast: bool = False, warp: dict | None = None) -> dict:
     """Trim + crop (or fit) + safe area + lyrics + constant frame rate + chosen sound, written
     through ``output`` (the caller moves the scratch file into place).
 
@@ -340,30 +349,42 @@ def export(src: Path, output: Path, settings: dict, info: dict, *, master: Path 
     (see ``find_in_master``). ``ass_file`` holds lyrics timed from the clip's in point. With
     ``fx_config`` (an ``AestheticConfig``) a second pass runs the Lo-Fi effects over the result; the
     first pass then writes a near-lossless ``*.s1.part.mp4`` next to ``output`` that is removed again.
+    ``warp`` = ``{"ratio", "audio", "start"}`` plays the cut sped up by ``ratio`` with a song version's sound
+    (``audio``, from ``start`` seconds into it) instead of the recording's; ``ass_file`` is then in output time.
     """
     ffmpeg = find_ffmpeg()
     s = normalise_settings(settings, info)
-    length = s["end"] - s["start"]
-    if length < 0.2:
+    source_length = s["end"] - s["start"]
+    if source_length < 0.2:
         raise RuntimeError("The selected range is too short.")
+    ratio = float(warp["ratio"]) if warp else 1.0
+    length = source_length / ratio  # how long the result plays
     geo = picture_geometry(s, info, out_w, out_h)
 
-    cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{s['start']:.3f}", "-t", f"{length:.3f}", "-i", str(src)]
-    use_master = s["audio"] == "master" and master is not None and master_position is not None
-    if use_master:
+    cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{s['start']:.3f}", "-t", f"{source_length:.3f}", "-i", str(src)]
+    use_master = s["audio"] == "master" and master is not None and master_position is not None and not warp
+    version_filters: list[str] = []
+    if warp:
+        inputs, version_filters = audio_args(warp["audio"], float(warp["start"]), length)
+        cmd += inputs
+    elif use_master:
         cmd += ["-ss", f"{max(0.0, master_position):.3f}", "-t", f"{length:.3f}", "-i", str(master)]
     vf = build_filter(s, info, ass_file=ass_file, safe_area=safe_area, out_w=out_w, out_h=out_h)
+    if warp:
+        vf = warp_video_filter(ratio) + "," + vf
     if s["fade_in"]:  # the picture fades up from black with the sound
         vf += f",fade=t=in:st=0:d={min(s['fade_in'], length):.3f}"
     if s["fade_out"]:
         d = min(s["fade_out"], length)
         vf += f",fade=t=out:st={max(0.0, length - d):.3f}:d={d:.3f}"
     cmd += ["-map", "0:v:0", "-vf", vf]
-    if s["audio"] == "mute" or (not use_master and not info.get("has_audio")):
+    if s["audio"] == "mute" or (not use_master and not warp and not info.get("has_audio")):
         cmd += ["-an"]
     else:
-        afilters = fade_filters(length, s["fade_in"], s["fade_out"])
-        cmd += ["-map", "1:a:0" if use_master else "0:a:0"]
+        afilters = [*version_filters, *fade_filters(length, s["fade_in"], s["fade_out"])]
+        cmd += ["-map", "1:a:0" if (use_master or warp) else "0:a:0"]
+        if warp:
+            cmd += ["-t", f"{length:.3f}"]
         if afilters:
             cmd += ["-af", ",".join(afilters)]
         cmd += ["-c:a", "aac", "-b:a", "128k"] if fast else [*YOUTUBE_AUDIO_ARGS]
@@ -420,7 +441,7 @@ def export(src: Path, output: Path, settings: dict, info: dict, *, master: Path 
         "seconds": length,
         "rect": geo["rect"],
         "upscale": geo["upscale"],
-        "audio": "master" if use_master else ("mute" if s["audio"] == "mute" else "recording"),
+        "audio": "version" if warp else ("master" if use_master else ("mute" if s["audio"] == "mute" else "recording")),
         "width": out_w,
         "height": out_h,
         "fps": s["fps"],

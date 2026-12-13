@@ -25,6 +25,7 @@
     songMeta: $("editSongMeta"), fadeNote: $("editFadeNote"),
     logoIn: $("editLogoIn"), logoOut: $("editLogoOut"), tagOn: $("editTag"), brandNote: $("editBrandNote"), btnTagPlay: $("btnEditTagPlay"),
     btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
+    version: $("editVersion"), versionNote: $("editVersionNote"),
     fadeIn: $("editFadeIn"), fadeOut: $("editFadeOut"),
     name: $("editName"), outDir: $("editOutDir"), btnExport: $("btnEditExport"),
     jobCard: $("editJobCard"), jobTitle: $("editJobTitle"), jobBar: $("editJobBar"),
@@ -172,6 +173,7 @@
     { key: "fit_y", get: () => Number(els.fitY.value), set: (v) => { els.fitY.value = v; } },
     { key: "framing", ...radios("editFraming") },
     { key: "audio", ...radios("editAudio") },
+    { key: "version", get: () => els.version.value || null, set: (v) => { els.version.value = v && [...els.version.options].some((o) => o.value === v) ? v : ""; } },
     { key: "fade_in", ...num(els.fadeIn) },
     { key: "fade_out", ...num(els.fadeOut) },
     { key: "lyrics_nudge", ...num(els.nudge) },
@@ -211,14 +213,25 @@
     return Math.abs(pts[lo] - t) <= Math.abs(pts[hi] - t) ? pts[lo] : pts[hi];
   }
   const stepSeconds = () => (locked() ? beatPeriod() * gridStep() : NUDGE);
+  // a song version plays the recording faster / slower: the picture and fades run in output time
+  const chosenVersion = () => (data?.versions || []).find((x) => x.id === els.version.value) || null;
+  const speed = () => chosenVersion()?.ratio || 1;
+  const fadePeriod = () => beatPeriod() / speed(); // one beat of the recording, as it will sound
   // a fade that is on lasts at least one beat (a smaller value would round to "off")
   const snapFade = (v) => {
-    const p = beatPeriod();
+    const p = fadePeriod();
     if (!locked() || !(p > 0) || !(v > 0)) return v;
     return Math.min(10, Math.max(1, Math.round(v / p))) * p;
   };
+  function syncVersionUi() {
+    const v = chosenVersion();
+    document.querySelectorAll('input[name="editAudio"]').forEach((r) => { r.disabled = !!v || (r.value === "master" && !data?.master); });
+    els.versionNote.hidden = !v;
+    if (v) els.versionNote.textContent = `Sound: ${v.label} (${v.bpm} BPM, ${v.semitones > 0 ? "+" : ""}${v.semitones} semitones, x${v.ratio.toFixed(3)}). ` +
+      "The picture is sped up or slowed down to match; the recording's own sound is not used. It is placed by finding the recording in the original master.";
+  }
   function updateFadeUi() {
-    const p = beatPeriod();
+    const p = fadePeriod();
     const step = locked() && p > 0 ? round2(p) : 0.1; // the arrows move one beat at a time when locked
     els.fadeIn.step = els.fadeOut.step = String(step);
     const text = (v) => (v > 0 ? `${Number(v).toFixed(2)} s${p > 0 ? ` (${(v / p).toFixed(1)} beats)` : ""}` : "off");
@@ -276,7 +289,7 @@
     // a recording not edited yet fades in and out over one beat; a locked one keeps its cuts on the beat
     const sv = cur.settings || {};
     if (sv.fade_in === undefined && sv.fade_out === undefined && beatPeriod()) {
-      els.fadeIn.value = els.fadeOut.value = round2(beatPeriod());
+      els.fadeIn.value = els.fadeOut.value = round2(fadePeriod());
     }
     if (locked()) { snapRange(); snapFades(); }
     changed();
@@ -398,11 +411,12 @@
     const p = beatPeriod();
     els.length.textContent = len > 0
       ? `${len.toFixed(2)} s` + (p ? ` · ${(len / p).toFixed(len / p >= 10 ? 0 : 1)} beats (${(len / p / 4).toFixed(1)} bars)` : "")
+        + (speed() !== 1 ? ` · plays ${(len / speed()).toFixed(2)} s at x${speed().toFixed(3)}` : "")
       : "";
     stripCtl?.draw();
     updateFadeUi();
   }
-  const changed = () => { updateFadeUi(); drawCrop(); updateLength(); syncLookControls(); shotSoon(); saveSoon(); };
+  const changed = () => { syncVersionUi(); updateFadeUi(); drawCrop(); updateLength(); syncLookControls(); shotSoon(); saveSoon(); };
 
   function setTime(which, value) {
     const d = duration() || Infinity;
@@ -440,6 +454,8 @@
       return;
     }
     els.outDir.textContent = data.output;
+    els.version.replaceChildren(new Option("Original", ""),
+      ...(data.versions || []).map((x) => new Option(`${x.label} · ${x.bpm} BPM · ${x.semitones > 0 ? "+" : ""}${x.semitones} st`, x.id)));
     loadSongMeta();
     loadBrand();
     const masterRadio = document.querySelector('input[name="editAudio"][value="master"]');
@@ -786,6 +802,7 @@
       els.video.currentTime = b.dataset.edit.startsWith("start") ? tval(els.start) : tval(els.end);
     }));
     document.querySelectorAll('input[name="editAudio"]').forEach((r) => r.addEventListener("change", saveSoon));
+    els.version.addEventListener("change", () => { snapFades(); changed(); });
     els.video.addEventListener("seeked", shotSoon);
     els.btnMatch.addEventListener("click", match);
     els.btnPreview.addEventListener("click", previewNow);

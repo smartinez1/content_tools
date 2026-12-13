@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import library
+import media
 from lyrics_sync import (
     FORMATS,
     parse_lyrics,
@@ -38,7 +39,7 @@ def _video_row(song: library.Song, v: dict) -> dict:
         "source": v.get("source"), "source_ok": src is not None,
         "label": f"{song.name} · {FORMATS[v['format']]['label'].split()[0].lower()} · {v['tag']}",
         "look": ui.look_of(v, v["format"]), "has_look": bool(v.get("look")),
-        "time_offset": v.get("time_offset", 0.0),
+        "time_offset": v.get("time_offset", 0.0), "version": song.video_version_id(v),
         "export": ui._file_row(song, out) if out else None,
     }
 
@@ -83,10 +84,14 @@ def add_song_video(song_id: str, payload: dict = Body(...)):
         base = {**base, **ui.look_of(other, other["format"])}
     if kind == "edit":
         base = {**base, "captions": False, "safe_area": False}
+    wanted = payload.get("version") or None
+    if wanted and song.version(wanted) is None:
+        raise HTTPException(status_code=404, detail="That song version does not exist.")
     try:
         v = song.add_video(fmt, tag, source, kind, look=base, edit={} if kind == "edit" else None)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    song.set_video_version(v, wanted)
     song.save()
     return {"video": _video_row(song, v), **_song_detail(song)}
 
@@ -109,6 +114,11 @@ def patch_song_video(song_id: str, vid: str, payload: dict = Body(...)):
             v["source"] = song.rel(target)
         else:
             v["source"] = None
+    if "version" in payload:
+        wanted = payload.get("version") or None
+        if wanted and song.version(wanted) is None:
+            raise HTTPException(status_code=404, detail="That song version does not exist.")
+        song.set_video_version(v, wanted)
     if payload.get("tag") and library.slug_tag(payload["tag"]) != v["tag"]:
         new_tag = library.slug_tag(payload["tag"])
         if song.video_export(v):
@@ -274,11 +284,15 @@ def put_song_lyrics(song_id: str, payload: dict = Body(...)):
     return {"lines": len(lines), "warning": None if lines else "No lyric lines found: lines go under a [Section] header."}
 
 
-def _unique_target(song: library.Song, role: str, filename: str) -> Path:
+def _unique_target(song: library.Song, role: str, filename: str, label: str | None = None) -> Path:
     name = Path(filename or "").name.strip()
     if not name or name.startswith("."):
         raise HTTPException(status_code=400, detail="A file name is required.")
     ext = Path(name).suffix.lower()
+    if role == "version":
+        if ext not in library.AUDIO_EXTS:
+            raise HTTPException(status_code=400, detail="A song version must be an audio file (wav, mp3, flac, m4a).")
+        return song.folder / "versions" / f"{song.name} - {library.slug_tag(label or Path(name).stem)}{ext}"
     if role == "master":
         if ext not in library.AUDIO_EXTS:
             raise HTTPException(status_code=400, detail="The master must be an audio file (wav, mp3, flac, m4a).")
@@ -289,21 +303,57 @@ def _unique_target(song: library.Song, role: str, filename: str) -> Path:
         return song.oto_dir / name
     if role == "footage":
         return song.footage_dir / name
-    raise HTTPException(status_code=400, detail="role must be master, footage or oto")
+    raise HTTPException(status_code=400, detail="role must be master, version, footage or oto")
 
 
-def _place(song: library.Song, role: str, target: Path) -> None:
+def _version_fields(label, bpm, semitones) -> tuple[str, float, int]:
+    """Validated label / tempo / transposition of a song version (-12..+12 semitones)."""
+    try:
+        bpm = float(bpm)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="A version needs its BPM (a number).")
+    if not 30 <= bpm <= 300:
+        raise HTTPException(status_code=400, detail="bpm must be between 30 and 300")
+    try:
+        semis = int(semitones if semitones not in (None, "") else 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="semitones must be a whole number")
+    if not -12 <= semis <= 12:
+        raise HTTPException(status_code=400, detail="semitones must be between -12 and +12")
+    label = str(label or "").strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="A version needs a label (e.g. 'sped up').")
+    return label[:60], bpm, semis
+
+
+def _register_version(song: library.Song, target: Path, label: str, bpm: float, semis: int) -> dict:
+    """Add (or refresh, when the same file is uploaded again) the version entry for ``target``."""
+    rel = song.rel(target)
+    extra = {"duration": round(media.duration(target), 2), "lufs": media.measure_lufs(target)}
+    existing = next((x for x in song.versions() if x.get("file") == rel), None)
+    if existing:
+        existing.update(label=label, bpm=bpm, semitones=semis, **extra)
+        return existing
+    return song.add_version(rel, label, bpm, semis, **extra)
+
+
+def _place(song: library.Song, role: str, target: Path, version: tuple | None = None) -> None:
     """Common bookkeeping once a file sits at ``target``."""
     if role == "master":
         song.data["master"] = song.rel(target)
+    elif role == "version" and version:
+        _register_version(song, target, *version)
     song.save()
 
 
 @router.put("/api/library/songs/{song_id}/upload")
-async def upload_to_song(song_id: str, request: Request, role: str, filename: str, overwrite: bool = False):
-    """Stream a file straight to disk (no multipart needed; works for multi-GB videos)."""
+async def upload_to_song(song_id: str, request: Request, role: str, filename: str, overwrite: bool = False,
+                         label: str | None = None, bpm: str | None = None, semitones: str | None = None):
+    """Stream a file straight to disk (no multipart needed; works for multi-GB videos). ``role=version`` also
+    takes ``label``, ``bpm`` and ``semitones`` (-12..+12): the master sped up / slowed down / transposed."""
     song = ui.song_or_404(song_id)
-    target = _unique_target(song, role, filename)
+    version = _version_fields(label, bpm, semitones) if role == "version" else None
+    target = _unique_target(song, role, filename, version[0] if version else None)
     if target.exists() and not overwrite:
         raise HTTPException(status_code=409, detail=f"{target.name} already exists here.")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -321,7 +371,7 @@ async def upload_to_song(song_id: str, request: Request, role: str, filename: st
         os.replace(scratch, target)
     finally:
         scratch.unlink(missing_ok=True)
-    _place(song, role, target)
+    _place(song, role, target, version)
     return _song_detail(song)
 
 
@@ -331,12 +381,14 @@ def import_from_inbox(song_id: str, payload: dict = Body(...)):
     song = ui.song_or_404(song_id)
     role = payload.get("role") or "footage"
     src = ui._inbox_file(payload.get("path"))
-    target = _unique_target(song, role, src.name)
+    version = _version_fields(payload.get("label"), payload.get("bpm"), payload.get("semitones")) \
+        if role == "version" else None
+    target = _unique_target(song, role, src.name, version[0] if version else None)
     if target.exists():
         raise HTTPException(status_code=409, detail=f"{target.name} already exists in the song.")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(target))
-    _place(song, role, target)
+    _place(song, role, target, version)
     return _song_detail(song)
 
 
@@ -418,6 +470,36 @@ def trash_song_file(song_id: str, path: str):
         if v.get("source") == rel:
             v["source"] = None
     song.data["clips"] = [c for c in song.clips() if c.get("file") != rel]
+    for ver in [x for x in song.versions() if x.get("file") == rel]:
+        song.remove_version(ver["id"])
+    song.save()
+    return _song_detail(song)
+
+
+@router.patch("/api/library/songs/{song_id}/versions/{vid}")
+def patch_song_version(song_id: str, vid: str, payload: dict = Body(...)):
+    song = ui.song_or_404(song_id)
+    ver = song.version(vid)
+    if ver is None:
+        raise HTTPException(status_code=404, detail="Version not found.")
+    label, bpm, semis = _version_fields(payload.get("label", ver.get("label")), payload.get("bpm", ver.get("bpm")),
+                                        payload.get("semitones", ver.get("semitones")))
+    ver.update(label=label, bpm=bpm, semitones=semis)
+    song.save()
+    return _song_detail(song)
+
+
+@router.delete("/api/library/songs/{song_id}/versions/{vid}")
+def delete_song_version(song_id: str, vid: str):
+    """Drop a version (its file goes to the trash); videos that used it go back to the original."""
+    song = ui.song_or_404(song_id)
+    ver = song.version(vid)
+    if ver is None:
+        raise HTTPException(status_code=404, detail="Version not found.")
+    f = song.version_file(ver)
+    if f is not None:
+        ui._trash(f)
+    song.remove_version(vid)
     song.save()
     return _song_detail(song)
 

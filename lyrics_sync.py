@@ -888,7 +888,14 @@ def render(
     safe_area: tuple[int, int, int, int] | None = None,
     safe_area_ref=SAFE_AREA_REF,
     encode_profile: str | None = None,
+    warp: dict | None = None,
 ):
+    """Burn ``ass_file`` into ``video``. ``warp`` = ``{"ratio", "audio", "start", "fps"}`` plays the video sped
+    up by ``ratio`` with a song version's sound (``audio``, ``start`` seconds into it for the first source
+    frame) instead of the video's own; the ASS is then in output time (a preview starts at 0)."""
+    from warp import audio_args
+    from warp import video_filter as warp_video_filter
+
     ass_arg = stage_ass(ass_file)
     if safe_area:
         # Shrink the frame first, then burn the captions at full size on top of it.
@@ -896,13 +903,23 @@ def render(
     cmd = [ffmpeg, "-hide_banner", "-y"]
     if preview:
         start, duration = preview
-        cmd += ["-ss", str(start), "-t", str(duration), "-copyts", "-i", str(video)]
+        cmd += ["-ss", str(start), "-t", str(duration)] + ([] if warp else ["-copyts"]) + ["-i", str(video)]
     else:
         cmd += ["-i", str(video)]
     video_args = video_encode_args(encode_profile) or [
         "-c:v", "libx264", "-preset", "fast", "-crf", "20",
     ]
-    cmd += ["-vf", ass_arg, *video_args, "-c:a", "copy", "-movflags", "+faststart"]
+    if warp:
+        ratio = float(warp["ratio"])
+        offset = float(preview[0]) if preview else 0.0
+        out_len = (float(preview[1]) if preview else max(0.0, get_duration(video))) / ratio
+        inputs, pre = audio_args(warp["audio"], (float(warp["start"]) + offset / ratio), out_len)
+        cmd += inputs
+        chain = f"{warp_video_filter(ratio)},fps={float(warp.get('fps') or 30):.3f},{ass_arg}"
+        cmd += ["-map", "0:v:0", "-map", "1:a:0", "-vf", chain, *video_args, "-c:a", "aac", "-b:a", "256k",
+                *(["-af", ",".join(pre)] if pre else []), "-t", f"{out_len:.3f}", "-movflags", "+faststart"]
+    else:
+        cmd += ["-vf", ass_arg, *video_args, "-c:a", "copy", "-movflags", "+faststart"]
     if on_progress:
         cmd += ["-progress", "pipe:1", "-nostats"]
     cmd.append(str(output))
