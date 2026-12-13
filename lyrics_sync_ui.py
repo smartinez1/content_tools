@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import editor
 import library
 import routes_brand
+import routes_drive
 import routes_edit
 import routes_library
 import routes_snippets
@@ -1245,6 +1246,8 @@ routes_edit.bind(sys.modules[__name__])
 app.include_router(routes_edit.router)
 routes_library.bind(sys.modules[__name__])
 app.include_router(routes_library.router)
+routes_drive.bind(sys.modules[__name__])
+app.include_router(routes_drive.router)
 
 
 @app.get("/")

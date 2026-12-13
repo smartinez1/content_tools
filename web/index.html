@@ -477,6 +477,26 @@
         <p class="fx-note songs-pad">Files that belong to no song yet (<code>inbox/</code>). Copy new Windows recordings or Oto exports here, then assign them to the selected song.</p>
         <div id="songsInbox" class="songs-list"></div>
       </div>
+
+      <div class="lines-card" id="driveCard">
+        <div class="lines-card-header"><h3>Google Drive</h3><span class="lines-meta" id="driveMeta"></span></div>
+        <p class="fx-note songs-pad" id="driveNote">Back the media up to Drive, or bring it to another device.</p>
+        <div class="songs-new">
+          <button id="btnDriveSignin" class="btn-secondary" type="button" hidden>Sign in to Google</button>
+          <button id="btnDriveStatus" class="btn-secondary" type="button">Compare</button>
+          <button id="btnDrivePush" class="btn-secondary" type="button">Push to Drive</button>
+          <button id="btnDrivePull" class="btn-secondary" type="button">Pull from Drive</button>
+          <label class="fx-note"><input type="checkbox" id="driveDry"> Preview only</label>
+        </div>
+        <div id="driveJobCard" class="job-card" style="display: none;">
+          <div class="job-card-header">
+            <span id="driveJobTitle" class="job-title"></span>
+            <button id="btnDriveCancel" class="btn-tiny btn-danger" type="button">Cancel</button>
+          </div>
+          <div class="progress-bar-container"><div id="driveJobBar" class="progress-bar-fill" style="width: 0%;"></div></div>
+          <p id="driveJobMessage" class="job-message"></p>
+        </div>
+      </div>
     </section>
 
     <aside class="control-panel">
@@ -906,5 +926,6 @@
   <script src="/static/edit.js"></script>
   <script src="/static/brand.js"></script>
   <script src="/static/songs.js"></script>
+  <script src="/static/drive.js"></script>
 </body>
 </html>

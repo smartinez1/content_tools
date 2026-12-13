@@ -94,7 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/smartinez1/content_tools/main/boots
 
 On Windows: download `bootstrap.ps1` and run `.\bootstrap.ps1 -Root C:\cerca`. Either script installs what is missing (Python, git, ffmpeg, rclone), clones the code, creates the folders, signs you in to Google once, and offers to pull the media (about 26 GB).
 
-Afterwards, from `content_tools/`:
+In the studio, the Songs tab has a **Google Drive** card: sign in, compare, push and pull with a progress bar (Preview only = dry run). Or from `content_tools/`:
 
 ```bash
 .venv/bin/python drive_sync.py status   # what a push and a pull would change

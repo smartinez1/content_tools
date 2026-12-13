@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,7 @@ def default_remote() -> str:
 
 
 def rclone_args(action: str, root: Path, remote: str, dry_run: bool = False, stamp: str | None = None,
-                filter_file: Path = FILTER_FILE) -> list[str]:
+                filter_file: Path = FILTER_FILE, progress: bool = True) -> list[str]:
     """The rclone command for ``push`` (root -> remote) or ``pull`` (remote -> root). Pure: nothing runs here."""
     if action not in ("push", "pull"):
         raise ValueError("action must be push or pull")
@@ -59,7 +60,8 @@ def rclone_args(action: str, root: Path, remote: str, dry_run: bool = False, sta
         src, dst = remote, str(root)
         backup = str(root / library.DATA_DIRNAME / "trash" / f"sync-{stamp}")
     args = ["rclone", "sync", src, dst, "--filter-from", str(filter_file), "--update", "--create-empty-src-dirs",
-            "--backup-dir", backup, "--transfers", "4", "--progress"]
+            "--backup-dir", backup, "--transfers", "4"]
+    args += ["--progress"] if progress else ["--stats", "2s", "--stats-one-line"]
     if dry_run:
         args.append("--dry-run")
     return args
@@ -83,6 +85,33 @@ def has_remote(name: str = REMOTE_NAME) -> bool:
     return f"{name}:" in out.split()
 
 
+def stats_percent(line: str) -> float | None:
+    """The overall percentage in an rclone one-line stats message ("1.2 GiB / 20 GiB, 6%, 10 MiB/s, ETA 30m")."""
+    m = re.search(r"(\d+)%", line)
+    return float(m.group(1)) if m else None
+
+
+def run_streaming(args: list[str], on_line, cancel_check=lambda: False) -> int:
+    """Run ``args``, calling ``on_line(text)`` for each output line; stops the process when ``cancel_check()``."""
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    try:
+        for line in proc.stdout:
+            on_line(line.rstrip())
+            if cancel_check():
+                proc.terminate()
+                break
+    finally:
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return proc.returncode
+
+
+def signed_in(remote: str = DEFAULT_REMOTE) -> bool:
+    return bool(find_rclone()) and has_remote(remote.split(":", 1)[0])
+
+
 def cmd_setup(root: Path, remote: str) -> int:
     require_rclone()
     made = library.Library(root).ensure_layout()
@@ -100,9 +129,9 @@ def cmd_setup(root: Path, remote: str) -> int:
     return 0
 
 
-def _dry_run_count(action: str, root: Path, remote: str) -> tuple[int, int]:
-    args = rclone_args(action, root, remote, dry_run=True)
-    args = [a for a in args if a != "--progress"] + ["--log-level", "NOTICE"]
+def count_changes(action: str, root: Path, remote: str) -> tuple[int, int]:
+    """(files a push/pull would copy, files it would remove on the other side), from a dry run."""
+    args = rclone_args(action, root, remote, dry_run=True, progress=False) + ["--log-level", "NOTICE"]
     out = subprocess.run(args, capture_output=True, text=True, check=False)
     lines = [ln for ln in (out.stderr + out.stdout).splitlines() if "Skipped" in ln]
     changes = sum(1 for ln in lines if "Skipped copy" in ln or "Skipped move" in ln)
@@ -113,7 +142,7 @@ def _dry_run_count(action: str, root: Path, remote: str) -> tuple[int, int]:
 def cmd_status(root: Path, remote: str) -> int:
     require_rclone()
     for action, label in (("push", "push would send"), ("pull", "pull would fetch")):
-        changes, deletes = _dry_run_count(action, root, remote)
+        changes, deletes = count_changes(action, root, remote)
         print(f"{label}: {changes} file(s) new or newer, {deletes} removed on the other side")
     return 0
 
