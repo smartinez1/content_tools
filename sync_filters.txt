@@ -1,0 +1,26 @@
+# rclone filter file for content-tools-sync: the first matching rule wins.
+# Paths are relative to the project root (the folder that holds songs/, inbox/, ...).
+
+# never synced: junk and renders still being written
+- .DS_Store
+- Thumbs.db
+- *.part*
+
+# caches the app rebuilds by itself (trash is also where pull keeps replaced files)
+- /.content_tools/previews/**
+- /.content_tools/proxies/**
+- /.content_tools/trash/**
+- /.content_tools/beats/**
+
+# the media
++ /songs/**
++ /inbox/**
++ /pics/**
++ /other_pics/**
++ /gemini_gens/**
++ /docs/**
++ /AGENTS.md
++ /.content_tools/**
+
+# everything else (the content_tools code repo, .venv, .claude, ...)
+- **

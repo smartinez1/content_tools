@@ -82,6 +82,28 @@ Run tests:
 python3 -m unittest discover -s tests -v
 ```
 
+## New device / Google Drive
+
+The media (`songs/`, `inbox/`, `pics/`, `other_pics/`, `gemini_gens/`, `docs/`, the producer tag and presets in `.content_tools/`) is kept in Google Drive with [rclone](https://rclone.org). Previews, proxies, beat caches and the trash are not synced; `sync_filters.txt` holds the exact list.
+
+On a new Mac or Linux machine:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/smartinez1/content_tools/main/bootstrap.sh | bash -s -- ~/cerca
+```
+
+On Windows: download `bootstrap.ps1` and run `.\bootstrap.ps1 -Root C:\cerca`. Either script installs what is missing (Python, git, ffmpeg, rclone), clones the code, creates the folders, signs you in to Google once, and offers to pull the media (about 26 GB).
+
+Afterwards, from `content_tools/`:
+
+```bash
+.venv/bin/python drive_sync.py status   # what a push and a pull would change
+.venv/bin/python drive_sync.py push     # this device -> Drive folder "cerca-library"
+.venv/bin/python drive_sync.py pull     # Drive -> this device
+```
+
+(`content-tools-sync` is the same command once installed.) Use `--dry-run` to preview and `--remote` or `$CONTENT_TOOLS_REMOTE` for another Drive folder. Push on one device, then pull on the other. A newer file is never overwritten by an older one, and replaced or deleted files are kept in `cerca-library-trash/<time>/` on Drive (push) or `.content_tools/trash/sync-<time>/` (pull). rclone's built-in Google client is shared and slow at times; for faster transfers create your own client ID ([guide](https://rclone.org/drive/#making-your-own-client-id)).
+
 ## License
 
 MIT

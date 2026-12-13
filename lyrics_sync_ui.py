@@ -1270,6 +1270,7 @@ def main():
     if args.logo:
         LOGO_FILE = args.logo.expanduser().resolve()
 
+    library.Library(PROJECT_ROOT).ensure_layout()
     print(f"Starting content_tools studio on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 

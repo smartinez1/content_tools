@@ -37,9 +37,10 @@ dev = [
 [project.scripts]
 lyrics-sync = "lyrics_sync:main"
 content-tools-ui = "lyrics_sync_ui:main"
+content-tools-sync = "drive_sync:main"
 
 [tool.setuptools]
-py-modules = ["audio_analysis", "brand", "editor", "library", "media", "migrate_library", "lyrics_sync", "lyrics_sync_ui", "mov_to_mp4", "routes_brand", "routes_edit", "routes_library", "routes_snippets", "routes_stitch", "snippets", "stitch_segments", "video_fx"]
+py-modules = ["audio_analysis", "brand", "drive_sync", "editor", "library", "media", "migrate_library", "lyrics_sync", "lyrics_sync_ui", "mov_to_mp4", "routes_brand", "routes_edit", "routes_library", "routes_snippets", "routes_stitch", "snippets", "stitch_segments", "video_fx"]
 
 [tool.ruff]
 line-length = 100

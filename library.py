@@ -436,6 +436,16 @@ class Library:
     def data_dir(self) -> Path:
         return self.root / DATA_DIRNAME
 
+    def ensure_layout(self) -> list[Path]:
+        """Create the folders a project needs (``songs/``, ``inbox/``, ``.content_tools/brand/``) when missing, so an
+        empty folder, or one just filled from Google Drive, is a valid project. Returns what it created."""
+        made = []
+        for folder in (self.songs_dir, self.inbox_dir, self.data_dir / "brand"):
+            if not folder.is_dir():
+                folder.mkdir(parents=True, exist_ok=True)
+                made.append(folder)
+        return made
+
     def song_ids(self) -> list[str]:
         if not self.songs_dir.is_dir():
             return []
