@@ -308,7 +308,8 @@
       if (!v) return el("div", { className: "placeholder-msg", textContent: "No versions: videos play the original master." });
       const meta = [`${v.bpm} BPM${v.ratio ? ` (×${v.ratio.toFixed(3)})` : ""}`, `${semisLabel(v.semitones)} st${v.key ? ` → ${v.key}` : ""}`,
         v.duration ? Ct.dur(v.duration) : null, v.exists ? null : "file missing",
-        v.length_ok === false ? `length ${v.duration}s differs from the expected ${v.expected_duration}s: ${lengthHint(v)}` : null]
+        v.length_ok === false ? `length ${v.duration}s differs from the expected ${v.expected_duration}s: ${lengthHint(v)}` : null,
+        v.ratio && Math.abs(v.ratio - 1) < 0.001 && !v.semitones ? "same tempo and key as the original: the picture is not sped up (use Edit to set its BPM)" : null]
         .filter(Boolean).join(" · ");
       const r = row(v.label, meta,
         btn("▶", "Play the version", () => play(mediaUrl(v.file))),
@@ -365,6 +366,8 @@
       const res = await fetch(`/api/library/songs/${q(detail.id)}/upload?${params}`, { method: "PUT", body: file });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `error ${res.status}`);
       els.verLabel.value = "";
+      els.verBpm.value = ""; // the next file asks again instead of reusing this tempo
+      els.verSemis.value = "0";
       els.verNote.textContent = "Version added.";
     } catch (e) {
       els.verNote.textContent = e.message;

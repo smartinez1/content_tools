@@ -403,3 +403,17 @@ class TestEditApi(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFindInMasterLengths(unittest.TestCase):
+    def test_a_few_ms_of_codec_padding_do_not_count_as_longer(self):
+        from helpers import make_wav
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            make_wav(tmp / "m.wav", seconds=3)
+            make_recording(tmp / "r.mp4", seconds=3)  # AAC: decodes ~20 ms longer than 3 s
+            self.assertGreaterEqual(editor.find_in_master(tmp / "m.wav", tmp / "r.mp4")["confidence"], 0.0)
+            make_recording(tmp / "long.mp4", seconds=4)
+            with self.assertRaisesRegex(RuntimeError, "longer than the master"):
+                editor.find_in_master(tmp / "m.wav", tmp / "long.mp4")

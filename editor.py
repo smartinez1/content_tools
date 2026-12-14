@@ -256,7 +256,11 @@ def find_in_master(master: Path, clip: Path, *, clip_start: float = 0.0, seconds
     if len(needle) < sr * 2:
         raise RuntimeError("Not enough sound in the recording to match it (need at least 2 s).")
     if len(hay) < len(needle):
-        raise RuntimeError("The recording is longer than the master.")
+        # AAC (and other encoders) pad the sound with a few ms of priming/padding, so a recording exactly as
+        # long as the master decodes slightly longer: compare the overlapping part. A real excess is refused.
+        if len(needle) - len(hay) > 0.25 * sr:
+            raise RuntimeError("The recording is longer than the master.")
+        needle = needle[:len(hay)]
     needle = needle - needle.mean()
     hay = hay - hay.mean()
     n_energy = float(np.sqrt((needle * needle).sum()))
