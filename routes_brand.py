@@ -119,12 +119,13 @@ def _save_brand(tag_name: str | None, settings: dict) -> None:
     ui._write_json_atomic(_brand_file(), {"tag": tag_name, "settings": settings})
 
 
-def _brand_for_song(owner: library.Song | None) -> dict:
-    """What the tag does for this song: the key it moves to and the loudness it aims for."""
+def _brand_for_song(owner: library.Song | None, version: dict | None = None) -> dict:
+    """What the tag does for this song: the key it moves to and the loudness it aims for. A song ``version``
+    (``Song.version_info``) brings its own transposed key and tempo."""
     st = _brand_state()
     a = _song_analysis(owner) if owner is not None and owner.master else None
-    key = (a or {}).get("key")
-    bpm = (a or {}).get("bpm")
+    key = (version or a or {}).get("key")
+    bpm = (version or a or {}).get("bpm")
     speed = brand.tempo_ratio(bpm, st["settings"]["tag_bpm"]) if st["settings"]["match_tempo"] else 1.0
     return {"state": st, "key": key, "lufs": (a or {}).get("lufs"), "shift": brand.semitones(key, st["settings"]),
             "target": brand.target_note(key), "bpm": bpm, "speed": speed}
@@ -295,7 +296,8 @@ def _render_cards(settings: dict, logo: Path | None, text_end: str, w: int, h: i
     return intro, outro
 
 
-def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, work: Path, job) -> str:
+def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, work: Path, job,
+                 version: dict | None = None) -> str:
     """Wrap the finished edit in ``scratch`` with the logo cards and the song's version of the tag."""
     job.progress = 95.0
     job.message = "Preparing the tag..."
@@ -304,7 +306,7 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
     settings = _brand_state()["settings"]
     tag_wav, note = None, ""
     if plan["tag"]:
-        bp = _brand_for_song(owner)
+        bp = _brand_for_song(owner, version)
         music = media.measure_lufs(scratch) if info["has_audio"] else None  # the clip as it ends up
         tag_wav = work / "tag.wav"
         done = _tag_for_song(bp, tag_wav, music)

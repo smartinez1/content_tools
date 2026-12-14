@@ -85,6 +85,12 @@
         <div class="section-title"><span>Look</span></div>
         <p class="fx-note" id="studioLookText">The caption style, effects and safe area belong to the selected video.</p>
         <button id="btnOpenLook" class="btn-secondary" type="button">Edit the look</button>
+        <div id="studioVersionRow" hidden>
+          <label class="edit-version">Song version
+            <select id="studioVersion" class="full-select" title="Renders play this version of the song (add versions in the Songs tab)"></select>
+          </label>
+          <p class="fx-note" id="studioVersionNote"></p>
+        </div>
       </div>
 
       <div id="studioPositionSlot"></div>
@@ -606,6 +612,21 @@
         <div id="songsMaster"></div>
       </div>
 
+      <div class="panel-section" id="songsSecVersions" hidden>
+        <div class="section-title"><span>Song versions</span></div>
+        <div class="fx-note">The master sped up, slowed down or transposed. Pick one per video (Songs, Edit or Studio): the picture
+          follows the new tempo (new BPM ÷ original BPM) and its sound is always the version, never the video's own.</div>
+        <div id="songsVersions"></div>
+        <div class="stitch-folder-row">
+          <input id="verLabel" class="text-input" type="text" placeholder="Label, e.g. sped up">
+          <input id="verBpm" class="text-input analysis-bpm" type="number" min="30" max="300" step="0.1" placeholder="BPM">
+          <select id="verSemis" class="text-input" title="Semitones transposed (-12 to +12)"></select>
+          <button id="btnVerPick" class="btn-tiny" type="button">Choose audio and upload</button>
+          <input type="file" id="verFile" accept=".wav,.mp3,.flac,.m4a,audio/*" hidden>
+        </div>
+        <div id="verNote" class="lines-meta"></div>
+      </div>
+
       <div class="panel-section" id="songsSecLyrics" hidden>
         <div class="section-title"><span>Lyrics</span></div>
         <textarea id="songsLyrics" class="songs-lyrics" spellcheck="false" placeholder="[Verse-1]&#10;first line&#10;second line&#10;&#10;[Chorus]&#10;...&#10;&#10;structure: Verse-1, Chorus, Verse-1, Chorus"></textarea>
@@ -625,6 +646,7 @@
           <input type="text" id="nvTag" class="text-input" placeholder="Tag (e.g. main, 4k, fl-studio)" spellcheck="false">
           <select id="nvSource" class="full-select"><option value="">Source: none yet</option></select>
           <select id="nvLook" class="full-select"><option value="default">Start from the format's default look</option></select>
+          <select id="nvVersion" class="full-select" title="Which version of the song this video plays"><option value="">Song version: original</option></select>
           <button id="btnNewVideo" class="btn-secondary" type="button">+ New video</button>
         </div>
         <p class="fx-note" id="nvNote"></p>
@@ -871,6 +893,10 @@
 
       <div class="panel-section">
         <div class="section-title"><span>Sound</span></div>
+        <label class="edit-version">Song version
+          <select id="editVersion" class="full-select" title="A sped-up / slowed / transposed master (add them in the Songs tab)"><option value="">Original</option></select>
+        </label>
+        <p class="fx-note" id="editVersionNote" hidden></p>
         <div class="edit-radios">
           <label><input type="radio" name="editAudio" value="recording" checked> Recording's sound</label>
           <label><input type="radio" name="editAudio" value="master"> The song's master (found automatically)</label>

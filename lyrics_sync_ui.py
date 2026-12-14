@@ -63,6 +63,7 @@ from video_fx import (
     render_fx_clip,
     render_fx_frame,
 )
+from warp import warp_timings
 
 app = FastAPI(title="content_tools - Lyrics & Subtitles Studio")
 app.add_middleware(
@@ -254,6 +255,29 @@ def _lyric_vctx(song_name, video, fmt_value, what: str):
     if v is not None and v.get("kind") == "edit":
         raise HTTPException(status_code=400, detail=f"{what} works on lyric videos; this is an edit video (use the Edit tab).")
     return song, v, fmt
+
+
+def _studio_warp(song: library.Song, vid: dict | None, video: Path) -> dict | None:
+    """What a lyric video needs to play a song version: its ratio, the version's sound and where it starts
+    (the master's time = the video's time + the measured lag). ``None`` for the original master."""
+    wanted = song.video_version_id(vid)
+    if not wanted:
+        return None
+    ver = song.video_version(vid)
+    if ver is None:
+        raise HTTPException(status_code=400, detail="That song version can't be used (its file or the song's tempo is missing).")
+    if song.master is None:
+        raise HTTPException(status_code=400, detail="A song version needs the original master to be placed against.")
+    lag = routes_edit._master_lag(song, video)
+    return {"ratio": ver["ratio"], "audio": ver["file"], "start": lag / ver["ratio"],
+            "fps": editor.probe(video)["fps"], "version": ver}
+
+
+def _warped_ass(aligned: list, style: CaptionStyle, ratio: float, shift: float = 0.0) -> tuple[list, CaptionStyle]:
+    """Timings and style for a warped video: lines move to output time, the style's offset becomes 0."""
+    lines = warp_timings(aligned, float(style.time_offset) - shift, ratio)
+    style.time_offset = 0.0
+    return lines, style
 
 
 def _vctx(song_name: str | None, video: str | None = None, fmt_value=None):
@@ -941,6 +965,7 @@ def start_preview(payload: dict = Body(...)):
     if not timings_path:
         raise HTTPException(status_code=400, detail="Timings not found. Run alignment first.")
 
+    warp = _studio_warp(song, vid, video)
     prune_previews()
     job = Job("preview", song_name)
     with jobs_lock:
@@ -954,6 +979,9 @@ def start_preview(payload: dict = Body(...)):
             style = CaptionStyle.from_dict(style_dict)
             aligned = json.loads(timings_path.read_text(encoding="utf-8"))
             total_dur = get_duration(video)
+            if warp:
+                aligned, style = _warped_ass(aligned, style, warp["ratio"], start_sec)
+                total_dur = duration_sec / warp["ratio"]
             ass_text = build_ass(
                 aligned, total_dur, width=ref[0], height=ref[1],
                 style=safe_area_style(style, safe_area, ref),
@@ -989,6 +1017,7 @@ def start_preview(payload: dict = Body(...)):
                 safe_area=safe_area,
                 safe_area_ref=ref,
                 encode_profile="youtube_intermediate" if (apply_lofi and profile) else profile,
+                warp=warp,
             )
 
             # Stage 2: Audio-reactive Lo-Fi pipeline if enabled
@@ -1053,6 +1082,7 @@ def start_render(payload: dict = Body(...)):
     if not timings_path:
         raise HTTPException(status_code=400, detail="Timings not found. Run alignment first.")
 
+    warp = _studio_warp(song, vid, video)
     job = Job("render", song_name)
     with jobs_lock:
         jobs[job.id] = job
@@ -1069,6 +1099,9 @@ def start_render(payload: dict = Body(...)):
             style = CaptionStyle.from_dict(style_dict)
             aligned = json.loads(timings_path.read_text(encoding="utf-8"))
             total_dur = get_duration(video)
+            if warp:
+                aligned, style = _warped_ass(aligned, style, warp["ratio"])
+                total_dur = total_dur / warp["ratio"]
             ass_text = build_ass(
                 aligned, total_dur, width=ref[0], height=ref[1],
                 style=safe_area_style(style, safe_area, ref),
@@ -1097,6 +1130,7 @@ def start_render(payload: dict = Body(...)):
                 safe_area=safe_area,
                 safe_area_ref=ref,
                 encode_profile="youtube_intermediate" if (lofi_mode and profile) else profile,
+                warp=warp,
             )
 
             # Stage 2: Full Lo-Fi Audio-Reactive processing pass
@@ -1112,7 +1146,7 @@ def start_render(payload: dict = Body(...)):
                 process_video_lofi(
                     scratch_clean,
                     scratch_out,
-                    audio_source=video,
+                    audio_source=scratch_clean if warp else video,
                     config=cfg,
                     on_progress=on_lofi_progress,
                     cancel_check=lambda: job.cancel_requested,

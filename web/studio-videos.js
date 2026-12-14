@@ -179,7 +179,36 @@ async function presetRequest(url, method, body) {
 
 // The picker lists the library's songs; each song's videos fill the second picker. The saved choice
 // per song is remembered in this browser (ct.video.<song>).
-const videoLabel = (v) => `${v.tag} · ${v.format}${v.kind === "edit" ? " · edit" : ""}`;
+const songVersions = () => (libSongs.find((s) => s.name === currentSong)?.versions || []).filter((x) => x.exists);
+const versionOf = (v) => (v && v.version ? songVersions().find((x) => x.id === v.version) : null);
+const videoLabel = (v) => `${v.tag} · ${v.format}${v.kind === "edit" ? " · edit" : ""}${versionOf(v) ? ` · ${versionOf(v).label} ${versionOf(v).bpm}` : ""}`;
+
+// Studio: the song version a lyric video's renders play (edit videos pick theirs in the Edit tab)
+function renderStudioVersion() {
+  const row = document.getElementById("studioVersionRow");
+  const sel = document.getElementById("studioVersion");
+  const v = selectedVideo();
+  const list = songVersions();
+  row.hidden = !v || v.kind === "edit" || !list.length;
+  if (row.hidden) return;
+  sel.replaceChildren(new Option("Original", ""), ...list.map((x) => new Option(`${x.label} · ${x.bpm} BPM · ${x.semitones > 0 ? "+" : ""}${x.semitones} st`, x.id)));
+  sel.value = v.version || "";
+  const ver = versionOf(v);
+  document.getElementById("studioVersionNote").textContent = ver && ver.ratio
+    ? `Renders and previews play at ${ver.bpm} BPM (x${ver.ratio.toFixed(3)}) with this version's sound; the frame slider, line editor and effect frames still show the original timing.`
+    : "Renders play the original master.";
+}
+document.getElementById("studioVersion").addEventListener("change", async (e) => {
+  const v = selectedVideo();
+  if (!v) return;
+  try {
+    const r = await fetch(`/api/library/songs/${encodeURIComponent(currentSong)}/videos/${encodeURIComponent(v.id)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: e.target.value || null }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+  } catch (err) { alert(err.message); }
+  await window.reloadSongs(currentSong, v.id);
+});
 
 async function fetchLibrary() {
   const res = await fetch("/api/library");
@@ -283,6 +312,7 @@ async function selectVideo(id, { announce = false } = {}) {
   hideStageFx(); // the old video's frame has another shape: never show it stretched over the new one
   currentVideo = id || null;
   fillVideoSelect();
+  renderStudioVersion();
   const v = selectedVideo();
   if (currentSong && id) { try { localStorage.setItem(`ct.video.${currentSong}`, id); } catch (_) { /* ignore */ } }
   if (v) setFormat(v.format);

@@ -64,6 +64,7 @@ def default_song_data(name: str) -> dict:
         "lyrics": None,
         "timings": None,
         "videos": [],
+        "versions": [],
         "formats": {},
         "clips": [],
         "snippet": {},
@@ -352,6 +353,92 @@ class Song:
     def set_video_offset(v: dict, value: float) -> None:
         v["time_offset"] = round(float(value), 3)
 
+    # ---- versions: the master sped up / slowed down / transposed ----
+    def versions(self) -> list[dict]:
+        return self.data.setdefault("versions", [])
+
+    def version(self, vid: str | None) -> dict | None:
+        return next((x for x in self.versions() if x.get("id") == vid), None) if vid else None
+
+    def add_version(self, rel: str, label: str, bpm: float, semitones: int = 0, **extra) -> dict:
+        self.path(rel)  # refuses anything outside the song folder
+        base = slug_tag(label)
+        vid, n = base, 2
+        while self.version(vid):
+            vid, n = f"{base}-{n}", n + 1
+        v = {"id": vid, "label": str(label).strip()[:60] or vid, "file": rel, "bpm": float(bpm),
+             "semitones": int(semitones), **extra}
+        self.versions().append(v)
+        return v
+
+    def remove_version(self, vid: str) -> bool:
+        before = len(self.versions())
+        self.data["versions"] = [x for x in self.versions() if x.get("id") != vid]
+        for v in self.videos():  # a video that used it goes back to the original
+            if self.video_version_id(v) == vid:
+                self.set_video_version(v, None)
+        return len(self.versions()) != before
+
+    def version_file(self, ver: dict | None) -> Path | None:
+        try:
+            p = self.path((ver or {}).get("file"))
+        except ValueError:
+            return None
+        return p if p and p.is_file() else None
+
+    def version_info(self, vid: str | None) -> dict | None:
+        """What a video needs from its version: ``{id, label, file, bpm, semitones, ratio, key}``. ``None`` for
+        the original, a missing file or an unknown original tempo."""
+        ver = self.version(vid)
+        a = self.analysis or {}
+        f = self.version_file(ver)
+        if not ver or f is None or not a.get("bpm"):
+            return None
+        from audio_analysis import transpose_key
+        from warp import ratio_of
+
+        ratio = ratio_of(ver.get("bpm"), a["bpm"])
+        if ratio is None:
+            return None
+        return {"id": ver["id"], "label": ver.get("label"), "file": f, "bpm": float(ver["bpm"]),
+                "semitones": int(ver.get("semitones") or 0), "ratio": ratio,
+                "key": transpose_key(a.get("key"), int(ver.get("semitones") or 0))}
+
+    @staticmethod
+    def video_version_id(v: dict | None) -> str | None:
+        """The version id of a video: edit videos keep it in their ``edit`` block (the Edit tab saves it
+        there), lyric videos on the video itself."""
+        if not v:
+            return None
+        return ((v.get("edit") or {}).get("version") if v.get("kind") == "edit" else v.get("version")) or None
+
+    @staticmethod
+    def set_video_version(v: dict, vid: str | None) -> None:
+        if v.get("kind") == "edit":
+            v.setdefault("edit", {})["version"] = vid
+        else:
+            v["version"] = vid
+
+    def video_version(self, v: dict | None) -> dict | None:
+        """The version a video plays (``None`` = the original master)."""
+        return self.version_info(self.video_version_id(v))
+
+    def version_summary(self, ver: dict) -> dict:
+        from warp import ratio_of
+
+        a = self.analysis or {}
+        f = self.version_file(ver)
+        ratio = ratio_of(ver.get("bpm"), a.get("bpm"))
+        expected = (a.get("duration") / ratio) if (ratio and a.get("duration")) else None
+        actual = ver.get("duration")
+        from audio_analysis import transpose_key
+
+        return {**{k: ver.get(k) for k in ("id", "label", "file", "bpm", "semitones", "duration", "lufs")},
+                "key": transpose_key(a.get("key"), int(ver.get("semitones") or 0)),
+                "exists": f is not None, "ratio": round(ratio, 4) if ratio else None,
+                "expected_duration": round(expected, 2) if expected else None,
+                "length_ok": (abs(actual - expected) <= 0.01 * expected) if (expected and actual) else None}
+
     # ---- clips ----
     def clips(self) -> list[dict]:
         return self.data.setdefault("clips", [])
@@ -403,6 +490,7 @@ class Song:
             "release_text": self.data.get("release_text"),
             "master": bool(self.master),
             "analysis": self.analysis,
+            "versions": [self.version_summary(x) for x in self.versions()],
             "lyrics": bool(self.lyrics),
             "timings": bool(self.timings),
             "compose": {f: bool(self.video_source(self.default_video(f))) for f in FORMAT_IDS},
@@ -413,7 +501,7 @@ class Song:
             "clips": len(self.clips()),
             "videos": [{"id": v.get("id"), "tag": v.get("tag"), "format": v.get("format"), "kind": v.get("kind"),
                         "source": bool(self.video_source(v)), "rendered": bool(self.video_export(v)),
-                        "has_look": bool(v.get("look")), "reference": self.is_reference(v),
+                        "has_look": bool(v.get("look")), "version": self.video_version_id(v), "reference": self.is_reference(v),
                         "path": v.get("source")}
                        for v in self.videos()],
             "untracked": len(self.untracked_footage()),

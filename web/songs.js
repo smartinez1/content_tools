@@ -11,6 +11,8 @@
     drop: $("songsDrop"), dropRole: $("songsDropRole"), btnPick: $("btnSongsPick"), file: $("songsFile"),
     uploads: $("songsUploads"), player: $("songsPlayer"),
     secMaster: $("songsSecMaster"), master: $("songsMaster"),
+    secVersions: $("songsSecVersions"), versions: $("songsVersions"), verLabel: $("verLabel"), verBpm: $("verBpm"),
+    verSemis: $("verSemis"), btnVerPick: $("btnVerPick"), verFile: $("verFile"), verNote: $("verNote"), nvVersion: $("nvVersion"),
     secLyrics: $("songsSecLyrics"), lyrics: $("songsLyrics"), btnLyrics: $("btnSongsSaveLyrics"), lyricsNote: $("songsLyricsNote"),
     secVideos: $("songsSecVideos"), videos: $("songsVideos"),
     nvFormat: $("nvFormat"), nvKind: $("nvKind"), nvTag: $("nvTag"), nvSource: $("nvSource"), nvLook: $("nvLook"),
@@ -176,7 +178,10 @@
           .join(" · ");
         const guess = r.guess ? ` (looks like: ${r.guess})` : "";
         const buttons = el("span", { className: "btns" });
-        if (/\.(wav|mp3|flac|m4a)$/i.test(r.name)) buttons.append(btn("→ master", "Use as this song's master", () => assign(r, "master")));
+        if (/\.(wav|mp3|flac|m4a)$/i.test(r.name)) {
+          buttons.append(btn("→ master", "Use as this song's master", () => assign(r, "master")));
+          buttons.append(btn("→ version", "Add as a sped-up / slowed / transposed version of the master", () => inboxVersion(r)));
+        }
         else {
           buttons.append(btn("▶", "Play", () => play(`/api/library/inbox-media?path=${q(r.path)}`)));
           buttons.append(btn("→ footage", "Add to this song's footage", () => assign(r, "footage")));
@@ -223,7 +228,7 @@
     const has = !!detail;
     els.empty.hidden = has;
     els.detail.hidden = !has;
-    [els.secMaster, els.secLyrics, els.secVideos, els.secFootage, els.secExports, els.secDanger].forEach((n) => { n.hidden = !has; });
+    [els.secMaster, els.secVersions, els.secLyrics, els.secVideos, els.secFootage, els.secExports, els.secDanger].forEach((n) => { n.hidden = !has; });
     els.secOto.hidden = !has;
     els.title.textContent = has ? detail.name : "Song";
     if (!has) {
@@ -242,6 +247,7 @@
     );
 
     if (detail.master_file) showAnalysis(detail);
+    renderVersions();
 
     // lyrics
     if (document.activeElement !== els.lyrics) els.lyrics.value = detail.lyrics_text || "";
@@ -289,6 +295,72 @@
     els.exports.replaceChildren(...(rows.length ? rows : [el("div", { className: "placeholder-msg", textContent: "Nothing exported yet." })]));
   }
 
+  // ---------------- song versions (the master sped up / slowed down / transposed) ----------------
+  const semisLabel = (n) => (n > 0 ? `+${n}` : `${n}`);
+  function renderVersions() {
+    if (!els.verSemis.options.length) {
+      for (let n = -12; n <= 12; n++) els.verSemis.append(new Option(`${semisLabel(n)} semitones`, String(n)));
+      els.verSemis.value = "0";
+    }
+    if (!els.verBpm.value && detail.analysis?.bpm) els.verBpm.placeholder = `BPM (original ${detail.analysis.bpm})`;
+    const list = detail.versions || [];
+    els.versions.replaceChildren(...(list.length ? list : [null]).map((v) => {
+      if (!v) return el("div", { className: "placeholder-msg", textContent: "No versions: videos play the original master." });
+      const meta = [`${v.bpm} BPM${v.ratio ? ` (×${v.ratio.toFixed(3)})` : ""}`, `${semisLabel(v.semitones)} st${v.key ? ` → ${v.key}` : ""}`,
+        v.duration ? Ct.dur(v.duration) : null, v.exists ? null : "file missing",
+        v.length_ok === false ? `length ${v.duration}s differs from the expected ${v.expected_duration}s: is it the master warped from 0:00?` : null]
+        .filter(Boolean).join(" · ");
+      const r = row(v.label, meta,
+        btn("▶", "Play the version", () => play(mediaUrl(v.file))),
+        btn("Edit", "Change label, BPM or semitones", () => editVersion(v)),
+        btn("🗑", "Move to the trash (videos using it go back to the original)", () => dropVersion(v)));
+      if (!v.exists || v.length_ok === false) r.classList.add("missing");
+      return r;
+    }));
+  }
+  const verApi = (path, opts) => api(`/api/library/songs/${q(detail.id)}/versions/${q(path)}`, opts);
+  const editVersion = (v) => {
+    const label = prompt("Label", v.label);
+    if (label === null) return;
+    const bpm = prompt("BPM of this version", v.bpm);
+    if (bpm === null) return;
+    const semis = prompt("Semitones transposed (-12 to +12)", v.semitones);
+    if (semis === null) return;
+    mutate(() => verApi(v.id, { method: "PATCH", body: { label, bpm: Number(bpm), semitones: Number(semis) } }));
+  };
+  const dropVersion = (v) => {
+    if (confirm(`Move the version "${v.label}" to the trash? Videos that use it go back to the original.`)) mutate(() => verApi(v.id, { method: "DELETE" }));
+  };
+  async function uploadVersion(file) {
+    if (!detail || !file) return;
+    const label = els.verLabel.value.trim();
+    const bpm = els.verBpm.value || detail.analysis?.bpm;
+    if (!label || !bpm) { els.verNote.textContent = "Give the version a label and its BPM first."; return; }
+    els.verNote.textContent = `Uploading ${file.name}...`;
+    const params = `role=version&filename=${q(file.name)}&label=${q(label)}&bpm=${q(bpm)}&semitones=${q(els.verSemis.value)}`;
+    try {
+      const res = await fetch(`/api/library/songs/${q(detail.id)}/upload?${params}`, { method: "PUT", body: file });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `error ${res.status}`);
+      els.verLabel.value = "";
+      els.verNote.textContent = "Version added.";
+    } catch (e) {
+      els.verNote.textContent = e.message;
+    }
+    els.verFile.value = "";
+    await libraryChanged();
+    await loadLibrary();
+  }
+  // an inbox file as a version
+  function inboxVersion(r) {
+    const label = prompt("Label of this version (e.g. sped up)");
+    if (!label) return;
+    const bpm = prompt("BPM of this version", detail.analysis?.bpm || "");
+    if (!bpm) return;
+    const semis = prompt("Semitones transposed (-12 to +12)", "0");
+    if (semis === null) return;
+    mutate(() => api(`/api/library/songs/${q(detail.id)}/import`, { method: "POST", body: { path: r.path, role: "version", label, bpm: Number(bpm), semitones: Number(semis) } }));
+  }
+
   function renderVideos() {
     const rows = detail.videos.map((v) => {
       const bits = [`${FORMAT_LABEL[v.format] || v.format}`, v.kind === "edit" ? "edit of a recording" : "lyric video",
@@ -296,6 +368,11 @@
         v.export ? `exported (${v.export.size_mb} MB)` : "not exported"];
       const buttons = [btn("Select", "Work on this video in every tab", () => selectVideo(v.id))];
       if (v.export) buttons.push(btn("▶", "Play the export", () => play(mediaUrl(v.export.path))));
+      const pick = el("select", { className: "songs-role", title: "Which version of the song this video plays" });
+      pick.append(new Option("original", ""), ...(detail.versions || []).map((x) => new Option(`${x.label} · ${x.bpm} BPM`, x.id)));
+      pick.value = v.version || "";
+      pick.addEventListener("change", () => mutate(() => videoApi(`/${q(v.id)}`, { method: "PATCH", body: { version: pick.value || null } })));
+      buttons.push(pick);
       buttons.push(btn("Tag…", "Rename the tag (only before it has an export)", () => renameTag(v)));
       buttons.push(btn("✕", "Forget this video (its files stay)", () => removeVideo(v)));
       const r = row(`${v.label}${v.id === window.currentVideoId?.() ? "  ◀ selected" : ""}`, bits.join(" · "), ...buttons);
@@ -308,6 +385,10 @@
     els.nvSource.replaceChildren(new Option("Source: none yet", ""),
       ...detail.footage.map((f) => new Option(f.name, f.path)));
     if ([...els.nvSource.options].some((o) => o.value === keep)) els.nvSource.value = keep;
+    const keepVer = els.nvVersion.value;
+    els.nvVersion.replaceChildren(new Option("Song version: original", ""),
+      ...(detail.versions || []).map((x) => new Option(`Song version: ${x.label} · ${x.bpm} BPM`, x.id)));
+    if ([...els.nvVersion.options].some((o) => o.value === keepVer)) els.nvVersion.value = keepVer;
     const keepLook = els.nvLook.value;
     els.nvLook.replaceChildren(new Option("Start from the format's default look", "default"),
       ...detail.videos.map((v) => new Option(`Copy the look of ${v.tag} · ${v.format}`, `video:${v.id}`)),
@@ -324,7 +405,7 @@
     const kind = els.nvKind.value;
     const tag = els.nvTag.value.trim() || (kind === "edit" && source ? source.split("/").pop().replace(/\.[^.]+$/, "") : "main");
     try {
-      const d = await videoApi("", { method: "POST", body: { format: els.nvFormat.value, kind, tag, source: source || null, look_from: els.nvLook.value } });
+      const d = await videoApi("", { method: "POST", body: { format: els.nvFormat.value, kind, tag, source: source || null, look_from: els.nvLook.value, version: els.nvVersion.value || null } });
       els.nvTag.value = "";
       els.nvNote.textContent = `Created ${d.video.label}.`;
       await window.reloadSongs?.(detail.name, d.video.id);
@@ -472,6 +553,8 @@
     fetch("/api/presets").then((r) => r.json()).then((p) => { presetNames = Object.keys(p); }).catch(() => {});
     els.newName.addEventListener("keydown", (e) => { if (e.key === "Enter") create(); });
     els.btnPick.addEventListener("click", () => els.file.click());
+    els.btnVerPick.addEventListener("click", () => els.verFile.click());
+    els.verFile.addEventListener("change", () => uploadVersion(els.verFile.files[0]));
     els.file.addEventListener("change", () => { uploadAll([...els.file.files]); els.file.value = ""; });
     ["dragenter", "dragover"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.add("over"); }));
     ["dragleave", "drop"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.remove("over"); }));
