@@ -12,6 +12,8 @@
     fade: $("brandFade"), fadeVal: $("brandFadeVal"), place: $("brandPlace"),
     bpm: $("brandBpm"), match: $("brandMatch"), fx: $("brandFx"), fxSec: $("brandFxSec"), fxSecVal: $("brandFxSecVal"),
     fadeIn: $("brandFadeIn"), fadeInVal: $("brandFadeInVal"), blend: $("brandBlend"), blendVal: $("brandBlendVal"),
+    fx2: $("btnBrandFx"), strip: $("brandStrip"), sel: $("brandStripSel"), head: $("brandStripHead"),
+    trimStart: $("brandTrimStart"), trimEnd: $("brandTrimEnd"), btnSel: $("btnBrandSel"), trimReset: $("btnBrandTrimReset"),
     cardVideo: $("brandCardVideo"), cardStart: $("btnBrandCardStart"), cardEnd: $("btnBrandCardEnd"),
   };
   const CHIPS = { start_in: $("brandStartIn"), start_out: $("brandStartOut"), end_in: $("brandEndIn"), end_out: $("brandEndOut") };
@@ -20,6 +22,11 @@
   const q = encodeURIComponent;
   let data = null;
   let saveTimer = null;
+  let dirty = false;
+  let trim = [0, 0]; // [start, end] kept from the recording; end = full length when the tag is not cut at the end
+  let strip = null;
+  let showingOriginal = false;
+  const full = () => data?.tag?.seconds || 0;
 
   const info = (name) => Ct.api(`/api/brand${name ? `?song=${q(name)}` : ""}`);
   window.CtBrand = { info };
@@ -78,11 +85,30 @@
     els.blend.value = s.blend_seconds;
     els.blendVal.textContent = Number(s.blend_seconds).toFixed(1);
     els.place.value = s.placement;
+    trim = [s.trim_start || 0, s.trim_end > 0 ? s.trim_end : d.tag.seconds];
+    drawTrim();
+    if (!showingOriginal && !els.player.src) loadOriginal();
     els.bpm.value = s.tag_bpm;
     els.match.checked = s.match_tempo;
     els.forSong.disabled = !song();
     els.songNote.textContent = keyText(d);
     els.note2.textContent = "Every edit gets the logo at the start and end and this tag, unless you switch them off in the Edit tab.";
+  }
+
+  function drawTrim() {
+    els.trimStart.value = RangeStrip.fmt(trim[0]);
+    els.trimEnd.value = RangeStrip.fmt(trim[1]);
+    strip?.draw();
+  }
+  function setTrim(s, e) {
+    trim = [Math.max(0, s), Math.min(full(), e)];
+    drawTrim();
+    saveSoon();
+  }
+  function loadOriginal() {
+    els.player.src = `/api/brand/tag-audio?_=${Date.now()}`;
+    showingOriginal = true;
+    els.head.hidden = false;
   }
 
   async function load() {
@@ -96,6 +122,7 @@
 
   function settings() {
     return {
+      trim_start: trim[0] > 0.005 ? trim[0] : 0, trim_end: trim[1] < full() - 0.005 ? trim[1] : 0,
       repitch: els.repitch.checked, closest: els.closest.checked, tag_note: els.tagNote.value,
       auto_level: els.auto.checked, level_db: Number(els.level.value), reverb: Number(els.reverb.value),
       tone_hz: Number(els.tone.value), fade_out: Number(els.fade.value), fade_in: Number(els.fadeIn.value), blend_seconds: Number(els.blend.value), placement: els.place.value,
@@ -103,15 +130,20 @@
       start_in: [...fxChosen.start_in], start_out: [...fxChosen.start_out], end_in: [...fxChosen.end_in], end_out: [...fxChosen.end_out],
     };
   }
-  function saveSoon() {
+  async function saveNow() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      const r = await fetch("/api/brand/settings", {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ settings: settings(), song: song() }),
-      });
-      if (r.ok) { data = await r.json(); render(); }
-    }, 400);
+    if (!dirty) return;
+    dirty = false;
+    const r = await fetch("/api/brand/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings: settings(), song: song() }),
+    });
+    if (r.ok) { data = await r.json(); render(); }
+  }
+  function saveSoon() {
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 400);
   }
 
   async function upload(file) {
@@ -119,12 +151,17 @@
     els.note2.textContent = `Uploading ${file.name}...`;
     const r = await fetch(`/api/brand/tag?filename=${q(file.name)}`, { method: "PUT", body: file });
     if (!r.ok) { els.note2.textContent = (await r.json().catch(() => ({}))).detail || `Upload failed (${r.status})`; return; }
+    els.player.removeAttribute("src"); // a new recording: forget the old one
+    showingOriginal = false;
     data = await info(song());
     render();
     document.dispatchEvent(new CustomEvent("ct:brand"));
   }
 
-  function play(url) {
+  async function play(url) {
+    await saveNow(); // listen to what is set now, not to what was saved a moment ago
+    showingOriginal = false;
+    els.head.hidden = true;
     els.player.src = `${url}${url.includes("?") ? "&" : "?"}_=${Date.now()}`;
     els.player.play().catch(() => {});
   }
@@ -141,11 +178,30 @@
     ["dragover", "dragenter"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.add("over"); }));
     ["dragleave", "drop"].forEach((ev) => els.drop.addEventListener(ev, () => els.drop.classList.remove("over")));
     els.drop.addEventListener("drop", (e) => { e.preventDefault(); upload(e.dataTransfer.files[0]); });
-    els.original.addEventListener("click", () => play("/api/brand/tag-audio"));
+    els.original.addEventListener("click", () => { loadOriginal(); els.player.play().catch(() => {}); });
+    els.fx2.addEventListener("click", () => play("/api/brand/tag-audio?processed=true"));
+    strip = RangeStrip.create({
+      strip: els.strip, sel: els.sel, head: els.head, video: els.player, duration: full, range: () => trim,
+      setRange: setTrim, onDragStart: () => { if (!showingOriginal) loadOriginal(); }, minLen: 0.1,
+    });
+    els.player.addEventListener("timeupdate", () => strip.draw());
+    RangeStrip.player({ video: els.player, range: () => trim, loop: () => false, button: els.btnSel });
+    els.btnSel.addEventListener("click", () => { if (!showingOriginal) loadOriginal(); }, true);
+    const typed = () => {
+      const s = RangeStrip.parseTime(els.trimStart.value);
+      const e = RangeStrip.parseTime(els.trimEnd.value);
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s + 0.05 && s >= 0 && e <= full() + 0.01) setTrim(s, e);
+      else drawTrim();
+    };
+    els.trimStart.addEventListener("change", typed);
+    els.trimEnd.addEventListener("change", typed);
+    els.trimReset.addEventListener("click", () => setTrim(0, full()));
     els.forSong.addEventListener("click", () => song() && play(`/api/brand/tag-audio?song=${q(song())}&processed=true`));
     els.remove.addEventListener("click", async () => {
       if (!confirm("Remove the producer tag? (It goes to the trash.)")) return;
       await fetch("/api/brand/tag", { method: "DELETE" });
+      els.player.removeAttribute("src");
+      showingOriginal = false;
       await load();
       document.dispatchEvent(new CustomEvent("ct:brand"));
     });

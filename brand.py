@@ -37,6 +37,8 @@ DEFAULTS = {
     "tone_hz": 0,          # low-pass cutoff, 0 = off
     "fade_in": 0.15,       # seconds, a soft attack
     "fade_out": 0.6,       # seconds
+    "trim_start": 0.0,     # seconds cut from the start of the recording
+    "trim_end": 0.0,       # where the recording ends (seconds into it), 0 = keep it to the end
     "placement": "start",  # start | end | both
     "tag_bpm": 140.0,      # the tempo the signature was made at
     "match_tempo": True,   # stretch it (pitch kept) to the song's tempo
@@ -47,7 +49,7 @@ DEFAULTS = {
     "blend_seconds": 0.8,  # the cards cross-fade with the clip (picture and sound); 0 = hard cut
 }
 LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0), "fade_in": (0.0, 2.0), "blend_seconds": (0.0, 2.0),
-          "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
+          "trim_start": (0.0, 600.0), "trim_end": (0.0, 600.0), "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
 FX_LISTS = ("start_in", "start_out", "end_in", "end_out")
 
 
@@ -142,6 +144,21 @@ def _shape(settings: dict, shift: int, speed: float = 1.0) -> list[str]:
     return f
 
 
+def trim_filter(settings: dict, total: float) -> list[str]:
+    """``atrim`` for the part of a ``total``-second recording to keep, or nothing when the whole of it is kept
+    (a start past the end or an end before the start is ignored, so a stale setting never empties the tag)."""
+    start = float(settings.get("trim_start") or 0.0)
+    end = float(settings.get("trim_end") or 0.0)
+    if start <= 0.005 or start >= total - 0.05:
+        start = 0.0
+    if end <= start + 0.05 or end >= total - 0.005:
+        end = 0.0
+    if not start and not end:
+        return []
+    parts = [f"start={start:.3f}"] + ([f"end={end:.3f}"] if end else [])
+    return [f"atrim={':'.join(parts)}", "asetpts=PTS-STARTPTS"]
+
+
 def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, music_lufs: float | None,
                 song_bpm: float | None = None) -> dict:
     """Write the tag as it should sound for this song to ``out`` (stereo wav). Returns what was done."""
@@ -153,7 +170,7 @@ def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, musi
     ffmpeg = find_ffmpeg()
     try:
         subprocess.run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", str(tag), "-vn", "-af",
-                        ",".join(_shape(settings, shift, speed)), str(shaped)], check=True, capture_output=True)
+                        ",".join(trim_filter(settings, duration(tag)) + _shape(settings, shift, speed)), str(shaped)], check=True, capture_output=True)
         own = measure_lufs(shaped)
         if settings["auto_level"]:
             gain = music_lufs + settings["level_db"] - own if music_lufs is not None and own is not None else 0.0

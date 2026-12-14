@@ -325,6 +325,34 @@ async def upload_to_song(song_id: str, request: Request, role: str, filename: st
     return _song_detail(song)
 
 
+@router.put("/api/library/inbox/upload")
+async def upload_to_inbox(request: Request, filename: str, overwrite: bool = False):
+    """Stream a file into ``inbox/`` (drag and drop in the Songs tab). The song it belongs to is chosen afterwards."""
+    name = Path(filename).name
+    if not name or name.startswith(".") or ".part." in name:
+        raise HTTPException(status_code=400, detail="That file name is not allowed.")
+    inbox = ui.lib().inbox_dir
+    target = inbox / name
+    if target.exists() and not overwrite:
+        raise HTTPException(status_code=409, detail=f"{name} is already in the inbox.")
+    inbox.mkdir(parents=True, exist_ok=True)
+    scratch = target.with_name(f"{target.stem}.part{target.suffix}")
+    size = 0
+    try:
+        with scratch.open("wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="The upload was empty.")
+        if target.exists():
+            ui._trash(target)
+        os.replace(scratch, target)
+    finally:
+        scratch.unlink(missing_ok=True)
+    return {"name": name, "size_mb": round(size / 1e6, 1)}
+
+
 @router.post("/api/library/songs/{song_id}/import")
 def import_from_inbox(song_id: str, payload: dict = Body(...)):
     """Move a file from the inbox into the song (role: footage, oto or master)."""

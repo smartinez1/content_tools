@@ -5,6 +5,7 @@
   const { $ } = Ct;
   const els = {
     newName: $("songsNewName"), newRelease: $("songsNewRelease"), btnCreate: $("btnSongsCreate"), createNote: $("songsCreateNote"),
+    inboxDrop: $("inboxDrop"), inboxPick: $("btnInboxPick"), inboxFile: $("inboxFile"), inboxUploads: $("inboxUploads"),
     grid: $("songsGrid"), count: $("songsCount"), inbox: $("songsInbox"), inboxMeta: $("songsInboxMeta"),
     title: $("songsTitle"), empty: $("songsEmpty"), detail: $("songsDetail"), release: $("songsRelease"),
     drop: $("songsDrop"), dropRole: $("songsDropRole"), btnPick: $("btnSongsPick"), file: $("songsFile"),
@@ -409,6 +410,35 @@
     });
   }
 
+  // files dropped on the Inbox card: they land in inbox/ and are assigned to a song afterwards
+  function uploadToInbox(file, overwrite = false) {
+    const line = el("div", { textContent: `${file.name}: 0%` });
+    els.inboxUploads.append(line);
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", `/api/library/inbox/upload?filename=${q(file.name)}${overwrite ? "&overwrite=true" : ""}`);
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) line.textContent = `${file.name}: ${Math.round((e.loaded / e.total) * 100)}%`; };
+      xhr.onload = () => {
+        if (xhr.status === 409 && !overwrite && confirm(`${file.name} is already in the inbox. Replace it? (the old one goes to the trash)`)) {
+          line.remove();
+          return uploadToInbox(file, true).then(resolve);
+        }
+        let msg = "done";
+        if (xhr.status >= 300) { try { msg = JSON.parse(xhr.responseText).detail; } catch (_) { msg = `error ${xhr.status}`; } line.style.color = "var(--accent-danger)"; }
+        line.textContent = `${file.name}: ${msg}`;
+        resolve();
+      };
+      xhr.onerror = () => { line.textContent = `${file.name}: network error`; line.style.color = "var(--accent-danger)"; resolve(); };
+      xhr.send(file);
+    });
+  }
+
+  async function inboxUploadAll(files) {
+    for (const f of files) await uploadToInbox(f);
+    await loadLibrary();
+    setTimeout(() => els.inboxUploads.replaceChildren(), 4000);
+  }
+
   async function uploadAll(files) {
     if (!detail) return alert("Pick a song first.");
     for (const f of files) {
@@ -446,6 +476,11 @@
     ["dragenter", "dragover"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.add("over"); }));
     ["dragleave", "drop"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.remove("over"); }));
     els.drop.addEventListener("drop", (e) => uploadAll([...e.dataTransfer.files]));
+    els.inboxPick.addEventListener("click", () => els.inboxFile.click());
+    els.inboxFile.addEventListener("change", () => { inboxUploadAll([...els.inboxFile.files]); els.inboxFile.value = ""; });
+    ["dragenter", "dragover"].forEach((ev) => els.inboxDrop.addEventListener(ev, (e) => { e.preventDefault(); els.inboxDrop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((ev) => els.inboxDrop.addEventListener(ev, (e) => { e.preventDefault(); els.inboxDrop.classList.remove("over"); }));
+    els.inboxDrop.addEventListener("drop", (e) => inboxUploadAll([...e.dataTransfer.files]));
     els.release.addEventListener("change", () => detail && mutate(() => api(`/api/library/songs/${q(detail.id)}`, { method: "PATCH", body: { release_text: els.release.value } })));
     els.btnLyrics.addEventListener("click", async () => {
       if (!detail) return;

@@ -475,6 +475,11 @@
       <div class="lines-card">
         <div class="lines-card-header"><h3>Inbox</h3><span class="lines-meta" id="songsInboxMeta"></span></div>
         <p class="fx-note songs-pad">Files that belong to no song yet (<code>inbox/</code>). Copy new Windows recordings or Oto exports here, then assign them to the selected song.</p>
+        <div id="inboxDrop" class="songs-drop" tabindex="0">
+          Drop files here to add them to the inbox, <button id="btnInboxPick" class="btn-tiny" type="button">choose files</button>
+          <input type="file" id="inboxFile" multiple hidden>
+          <div id="inboxUploads" class="songs-uploads"></div>
+        </div>
         <div id="songsInbox" class="songs-list"></div>
       </div>
 
@@ -510,10 +515,26 @@
         <div id="brandTag" hidden>
           <div class="songs-row"><span id="brandTagName"></span>
             <button id="btnBrandOriginal" class="btn-tiny" type="button">▶ Original</button>
+            <button id="btnBrandFx" class="btn-tiny" type="button" title="With the trim, tone, reverb and fades below (no song key or level)">▶ With effects</button>
             <button id="btnBrandSong" class="btn-tiny" type="button" title="As it will sound on this song: its key, effects and level">▶ For this song</button>
             <button id="btnBrandRemove" class="btn-tiny" type="button">Remove</button></div>
           <p class="fx-note" id="brandSongNote"></p>
-          <audio id="brandPlayer" preload="none"></audio>
+          <audio id="brandPlayer" preload="metadata"></audio>
+          <div class="snip-range-card">
+            <div class="snip-strip" id="brandStrip" title="Click to seek the original">
+              <div class="snip-strip-sel" id="brandStripSel" title="Drag the edges to trim the tag">
+                <span class="snip-handle left" data-edge="start"></span>
+                <span class="snip-handle right" data-edge="end"></span>
+              </div>
+              <div class="snip-strip-head" id="brandStripHead"></div>
+            </div>
+            <div class="snip-range-row">
+              <div class="snip-time"><label for="brandTrimStart">Start</label><input type="text" id="brandTrimStart" class="text-input" value="0:00.00"></div>
+              <div class="snip-time"><label for="brandTrimEnd">End</label><input type="text" id="brandTrimEnd" class="text-input" value="0:00.00"></div>
+              <button id="btnBrandSel" class="btn-tiny" type="button">▶ Play selection</button>
+              <button id="btnBrandTrimReset" class="btn-tiny" type="button">Whole tag</button>
+            </div>
+          </div>
           <div class="edit-toggles edit-looks">
             <label><input type="checkbox" id="brandRepitch"> Repitch up to the song's key</label>
             <label><input type="checkbox" id="brandClosest" title="Take the shortest way, even if that is down"> shortest way</label>

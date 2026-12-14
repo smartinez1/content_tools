@@ -43,6 +43,8 @@ Flat layout: top-level modules (`lyrics_sync`, `lyrics_sync_ui`, `video_fx`, `mo
 
 - **Drive sync**: `drive_sync.py` (`content-tools-sync setup|status|push|pull`) wraps `rclone sync`; `rclone_args` builds the command (pure, tested). `sync_filters.txt` lists what is synced. Replaced files go to `<remote>-trash/` (push) or `.content_tools/trash/sync-*` (pull). `Library.ensure_layout()` creates the project folders at startup. `bootstrap.sh`/`.ps1` set up a new device. `routes_drive.py` + `web/drive.js` expose it in the Songs tab (`/api/drive`, one job at a time on its own thread).
 
+- **Inbox upload / tag trim**: `PUT /api/library/inbox/upload` streams dropped files into `inbox/`. The producer tag has `trim_start`/`trim_end` settings (`brand.trim_filter`, applied before the other effects); the Songs tab shows a strip to trim it, with `▶ With effects` to prelisten without a song.
+
 ## Asset conventions
 
 `PROJECT_ROOT` comes from the `LYRICS_PROJECT_ROOT` env var (set by `--project-root`), defaulting to the parent of this directory (not this directory). Under it:
