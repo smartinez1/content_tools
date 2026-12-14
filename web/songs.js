@@ -12,7 +12,7 @@
     uploads: $("songsUploads"), player: $("songsPlayer"),
     secMaster: $("songsSecMaster"), master: $("songsMaster"),
     secVersions: $("songsSecVersions"), versions: $("songsVersions"), verLabel: $("verLabel"), verBpm: $("verBpm"),
-    verSemis: $("verSemis"), btnVerPick: $("btnVerPick"), verFile: $("verFile"), verNote: $("verNote"), nvVersion: $("nvVersion"),
+    verSemis: $("verSemis"), btnVerPick: $("btnVerPick"), verFile: $("verFile"), verDrop: $("verDrop"), verNote: $("verNote"), nvVersion: $("nvVersion"),
     secLyrics: $("songsSecLyrics"), lyrics: $("songsLyrics"), btnLyrics: $("btnSongsSaveLyrics"), lyricsNote: $("songsLyricsNote"),
     secVideos: $("songsSecVideos"), videos: $("songsVideos"),
     nvFormat: $("nvFormat"), nvKind: $("nvKind"), nvTag: $("nvTag"), nvSource: $("nvSource"), nvLook: $("nvLook"),
@@ -333,9 +333,10 @@
   };
   async function uploadVersion(file) {
     if (!detail || !file) return;
-    const label = els.verLabel.value.trim();
+    if (!/\.(wav|mp3|flac|m4a)$/i.test(file.name)) { els.verNote.textContent = `${file.name} is not an audio file (.wav, .mp3, .flac or .m4a).`; return; }
+    const label = els.verLabel.value.trim() || file.name.replace(/\.[^.]+$/, "").slice(0, 40);
     const bpm = els.verBpm.value || detail.analysis?.bpm;
-    if (!label || !bpm) { els.verNote.textContent = "Give the version a label and its BPM first."; return; }
+    if (!bpm) { els.verNote.textContent = "Give the version its BPM first (the song has no detected tempo)."; return; }
     els.verNote.textContent = `Uploading ${file.name}...`;
     const params = `role=version&filename=${q(file.name)}&label=${q(label)}&bpm=${q(bpm)}&semitones=${q(els.verSemis.value)}`;
     try {
@@ -555,6 +556,13 @@
     els.btnPick.addEventListener("click", () => els.file.click());
     els.btnVerPick.addEventListener("click", () => els.verFile.click());
     els.verFile.addEventListener("change", () => uploadVersion(els.verFile.files[0]));
+    ["dragenter", "dragover"].forEach((ev) => els.verDrop.addEventListener(ev, (e) => { e.preventDefault(); els.verDrop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((ev) => els.verDrop.addEventListener(ev, (e) => { e.preventDefault(); els.verDrop.classList.remove("over"); }));
+    els.verDrop.addEventListener("drop", (e) => {
+      const files = [...e.dataTransfer.files];
+      if (files.length > 1) els.verNote.textContent = "One version at a time: using the first file.";
+      uploadVersion(files[0]);
+    });
     els.file.addEventListener("change", () => { uploadAll([...els.file.files]); els.file.value = ""; });
     ["dragenter", "dragover"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.add("over"); }));
     ["dragleave", "drop"].forEach((ev) => els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.remove("over"); }));

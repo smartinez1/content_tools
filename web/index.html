@@ -621,7 +621,9 @@
           <input id="verLabel" class="text-input" type="text" placeholder="Label, e.g. sped up">
           <input id="verBpm" class="text-input analysis-bpm" type="number" min="30" max="300" step="0.1" placeholder="BPM">
           <select id="verSemis" class="text-input" title="Semitones transposed (-12 to +12)"></select>
-          <button id="btnVerPick" class="btn-tiny" type="button">Choose audio and upload</button>
+        </div>
+        <div id="verDrop" class="songs-drop" tabindex="0">
+          Drop the version's audio here (set the BPM and semitones above first), <button id="btnVerPick" class="btn-tiny" type="button">choose a file</button>
           <input type="file" id="verFile" accept=".wav,.mp3,.flac,.m4a,audio/*" hidden>
         </div>
         <div id="verNote" class="lines-meta"></div>
