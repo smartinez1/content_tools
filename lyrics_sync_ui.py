@@ -807,6 +807,15 @@ def detect_offset(song_name: str, data: dict = Body(default={})):
     return {**result, "format": fmt, "reference": reference.name, "other": other.name}
 
 
+def _progress_seconds(value) -> float | None:
+    """Seconds from ffmpeg's ``out_time_us`` progress value; it reads ``N/A`` until the first frame is out
+    (always so at the start of a re-timed, i.e. warped, render)."""
+    try:
+        return float(value) / 1_000_000
+    except (TypeError, ValueError):
+        return None
+
+
 class Job:
     def __init__(self, job_type: str, song_name: str):
         self.id = uuid.uuid4().hex[:10]
@@ -1000,8 +1009,8 @@ def start_preview(payload: dict = Body(...)):
                 target_burn = out_clip
 
             def on_progress(k, v):
-                if k == "out_time_us":
-                    cur_s = float(v) / 1_000_000
+                cur_s = _progress_seconds(v) if k == "out_time_us" else None
+                if cur_s is not None:
                     scale = 30.0 if apply_lofi else 100.0
                     job.progress = min(scale - 1.0, max(5.0, (cur_s / duration_sec) * scale))
                     job.message = f"Encoding subtitles ({job.progress:.0f}%)..."
@@ -1114,8 +1123,8 @@ def start_render(payload: dict = Body(...)):
             target_burn = scratch_clean if lofi_mode else scratch_out
 
             def on_progress(k, v):
-                if k == "out_time_us":
-                    cur_s = float(v) / 1_000_000
+                cur_s = _progress_seconds(v) if k == "out_time_us" else None
+                if cur_s is not None:
                     scale = 25.0 if lofi_mode else 100.0
                     job.progress = min(scale - 1.0, max(2.0, (cur_s / total_dur) * scale))
                     job.message = f"Rendering subtitles ({job.progress:.1f}%)..."

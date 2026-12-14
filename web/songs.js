@@ -308,7 +308,7 @@
       if (!v) return el("div", { className: "placeholder-msg", textContent: "No versions: videos play the original master." });
       const meta = [`${v.bpm} BPM${v.ratio ? ` (×${v.ratio.toFixed(3)})` : ""}`, `${semisLabel(v.semitones)} st${v.key ? ` → ${v.key}` : ""}`,
         v.duration ? Ct.dur(v.duration) : null, v.exists ? null : "file missing",
-        v.length_ok === false ? `length ${v.duration}s differs from the expected ${v.expected_duration}s: is it the master warped from 0:00?` : null]
+        v.length_ok === false ? `length ${v.duration}s differs from the expected ${v.expected_duration}s: ${lengthHint(v)}` : null]
         .filter(Boolean).join(" · ");
       const r = row(v.label, meta,
         btn("▶", "Play the version", () => play(mediaUrl(v.file))),
@@ -318,6 +318,16 @@
       return r;
     }));
   }
+  // a version is the master warped from 0:00, so its length tells the real tempo: BPM = original BPM x master length / its length
+  const lengthHint = (v) => {
+    const guess = v.duration && v.expected_duration ? Math.round(v.bpm * (v.expected_duration / v.duration) * 10) / 10 : null;
+    return guess ? `if it is the master warped from 0:00, its BPM is about ${guess} (use Edit).` : "is it the master warped from 0:00?";
+  };
+  const audioSeconds = (file) => new Promise((resolve) => {
+    const a = new Audio(URL.createObjectURL(file));
+    a.onloadedmetadata = () => { URL.revokeObjectURL(a.src); resolve(a.duration || 0); };
+    a.onerror = () => resolve(0);
+  });
   const verApi = (path, opts) => api(`/api/library/songs/${q(detail.id)}/versions/${q(path)}`, opts);
   const editVersion = (v) => {
     const label = prompt("Label", v.label);
@@ -335,10 +345,22 @@
     if (!detail || !file) return;
     if (!/\.(wav|mp3|flac|m4a)$/i.test(file.name)) { els.verNote.textContent = `${file.name} is not an audio file (.wav, .mp3, .flac or .m4a).`; return; }
     const label = els.verLabel.value.trim() || file.name.replace(/\.[^.]+$/, "").slice(0, 40);
-    const bpm = els.verBpm.value || detail.analysis?.bpm;
-    if (!bpm) { els.verNote.textContent = "Give the version its BPM first (the song has no detected tempo)."; return; }
+    let bpm = els.verBpm.value;
+    let semis = els.verSemis.value;
+    if (!bpm) { // never assume the original tempo: ask, with a guess from the file's length
+      const orig = detail.analysis?.bpm;
+      const secs = await audioSeconds(file);
+      const guess = orig && secs && detail.analysis?.duration ? Math.round(orig * (detail.analysis.duration / secs) * 10) / 10 : orig || "";
+      bpm = prompt(`BPM of "${label}"${orig ? ` (the original is ${orig})` : ""}`, guess);
+      if (!bpm) { els.verNote.textContent = "Upload cancelled: the version needs its BPM."; return; }
+      const s = prompt("Semitones transposed (-12 to +12)", semis);
+      if (s === null) { els.verNote.textContent = "Upload cancelled."; return; }
+      semis = s;
+      els.verBpm.value = bpm;
+      els.verSemis.value = String(Number(s));
+    }
     els.verNote.textContent = `Uploading ${file.name}...`;
-    const params = `role=version&filename=${q(file.name)}&label=${q(label)}&bpm=${q(bpm)}&semitones=${q(els.verSemis.value)}`;
+    const params = `role=version&filename=${q(file.name)}&label=${q(label)}&bpm=${q(bpm)}&semitones=${q(semis)}`;
     try {
       const res = await fetch(`/api/library/songs/${q(detail.id)}/upload?${params}`, { method: "PUT", body: file });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `error ${res.status}`);

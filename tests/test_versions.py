@@ -357,3 +357,12 @@ class TestBrandAndSnippetsFollowTheVersion(VersionBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestProgressParsing(unittest.TestCase):
+    def test_na_progress_values_are_ignored(self):
+        import lyrics_sync_ui
+
+        self.assertIsNone(lyrics_sync_ui._progress_seconds("N/A"))
+        self.assertIsNone(lyrics_sync_ui._progress_seconds(None))
+        self.assertAlmostEqual(lyrics_sync_ui._progress_seconds("2500000"), 2.5)

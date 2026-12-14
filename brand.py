@@ -292,7 +292,7 @@ def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, sec
             cmd.extend(["-f", "lavfi", "-t", f"{seconds:.3f}", "-i", f"anullsrc=r={SR}:cl=stereo"])
             a = f"[{n}:a]"
             n += 1
-        graph.append(f"[{v}:v]fps={fps:g},scale={width}:{height},setsar=1,format=yuv420p,setpts=PTS-STARTPTS,settb=AVTB[v{i}]")
+        graph.append(f"[{v}:v]scale={width}:{height},setsar=1,format=yuv420p,setpts=PTS-STARTPTS,settb=AVTB,fps={fps:g}[v{i}]")
         graph.append(f"{a}aresample={SR},aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
         labels.append((f"[v{i}]", f"[a{i}]"))
     if blend > 0 and len(pieces) > 1:

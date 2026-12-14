@@ -223,7 +223,16 @@
     if (!locked() || !(p > 0) || !(v > 0)) return v;
     return Math.min(10, Math.max(1, Math.round(v / p))) * p;
   };
+  let songAnalysis = null;
+  function renderSongMeta() {
+    const v = chosenVersion();
+    if (!songAnalysis) return;
+    els.songMeta.textContent = v
+      ? `Version "${v.label}" · ${v.bpm} BPM · ${v.key || "key unknown"} (${v.semitones > 0 ? "+" : ""}${v.semitones} st) · original: ${Ct.analysisLine(songAnalysis)}`
+      : Ct.analysisLine(songAnalysis);
+  }
   function syncVersionUi() {
+    renderSongMeta();
     const v = chosenVersion();
     document.querySelectorAll('input[name="editAudio"]').forEach((r) => { r.disabled = !!v || (r.value === "master" && !data?.master); });
     els.versionNote.hidden = !v;
@@ -330,6 +339,7 @@
   }
   async function loadSongMeta() {
     els.songMeta.textContent = "";
+    songAnalysis = null;
     const name = song();
     if (!name || !data?.master) return;
     els.songMeta.textContent = "analysing the song...";
@@ -338,7 +348,8 @@
       if (!r.ok) throw new Error();
       const a = await r.json();
       if (song() !== name) return;
-      els.songMeta.textContent = Ct.analysisLine(a);
+      songAnalysis = a;
+      renderSongMeta();
     } catch (_) { els.songMeta.textContent = ""; }
   }
 
