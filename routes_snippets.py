@@ -12,6 +12,7 @@ from fastapi import APIRouter, Body, HTTPException, Request, Response
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import library
+import routes_brand
 from lyrics_sync import (
     DEFAULT_FORMAT,
     FORMATS,
@@ -153,7 +154,7 @@ def snippet_frame(payload: dict = Body(...)):
 
 
 def _snippet_job(kind: str, song: str, video: Path, cfg: SnippetConfig, out: Path,
-                 fmt: str = DEFAULT_FORMAT, **render_kw):
+                 fmt: str = DEFAULT_FORMAT, finish=None, **render_kw):
     job = ui.Job(kind, song)
     with ui.jobs_lock:
         ui.jobs[job.id] = job
@@ -171,9 +172,13 @@ def _snippet_job(kind: str, song: str, video: Path, cfg: SnippetConfig, out: Pat
                 video, out, cfg, logo_path=ui._logo(), on_progress=progress,
                 cancel_check=lambda: job.cancel_requested, **render_kw,
             )
+            note = ""
+            if finish is not None:
+                job.message = "Fading the song out under the end card..."
+                note = finish(out)
             job.status = "completed"
             job.progress = 100.0
-            job.message = "Snippet ready." if kind == "snippet" else "Transition preview ready."
+            job.message = ("Snippet ready." + note) if kind == "snippet" else "Transition preview ready."
             job.output_url = (
                 f"/api/video/snippet/{quote(out.name)}?format={fmt}&song={quote(ui.song_or_404(song).id)}" if kind == "snippet"
                 else f"/api/video/preview/{out.stem}"
@@ -198,7 +203,15 @@ def start_snippet(payload: dict = Body(...)):
     # does not need more.
     extra = {"max_width": 1920} if fmt != DEFAULT_FORMAT else {}
     out.parent.mkdir(parents=True, exist_ok=True)
-    return _snippet_job("snippet", song, video, cfg, out, fmt=fmt, beats=_snippet_beats(payload, video, cfg), **extra)
+    beats = _snippet_beats(payload, video, cfg)
+    # the ending (song sinks under the card, producer tag) is shared with the Edit exports: render with the beat
+    # grid applied up front, then finish the sound at the snippet's real clip length
+    synced = sync_to_beats(video, cfg, beats)
+    if synced.end <= ui.get_duration(video):
+        cfg = replace(synced, beat_sync=False)
+    version = owner.video_version(v) if v else None
+    return _snippet_job("snippet", song, video, cfg, out, fmt=fmt, beats=beats, shared_fade=True,
+                        finish=lambda path: routes_brand._finish_snippet(owner, path, cfg.clip_duration, version), **extra)
 
 
 @router.post("/api/snippet-preview")

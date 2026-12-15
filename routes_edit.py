@@ -424,6 +424,18 @@ def put_edit_settings(payload: dict = Body(...)):
     return {"ok": True, "video": ev["id"]}
 
 
+def _tail_source(owner: library.Song, src: Path, s: dict, run_s: dict, plan: dict, result: dict) -> tuple[Path, float] | None:
+    """Where the sound of the clip carries on after its last frame (for the song's fade-out under the end card):
+    the version, the master or the recording itself, at the time the clip's sound ends."""
+    if s["audio"] == "mute":
+        return None
+    if plan["warp"]:
+        return plan["warp"]["audio"], float(plan["warp"]["start"]) + float(result["seconds"])
+    if s["audio"] == "master" and owner.master is not None and plan["master_position"] is not None:
+        return owner.master, float(plan["master_position"]) + (run_s["end"] - run_s["start"])
+    return src, float(run_s["end"])
+
+
 def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job, scratch: Path, output: Path, *,
               start: float | None = None, length: float | None = None, preview: bool = False,
               brand_plan: dict | None = None):
@@ -460,7 +472,8 @@ def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job, scratch:
         )
         note = plan["note"] + (f" Song version {plan['version']['label']} (x{plan['ratio']:.3f})." if plan["version"] else "")
         if brand_plan and not preview:
-            note += routes_brand._apply_brand(owner, scratch, result, brand_plan, work, job, plan["version"])
+            note += routes_brand._apply_brand(owner, scratch, result, brand_plan, work, job, plan["version"],
+                                              tail_src=_tail_source(owner, src, s, run_s, plan, result))
         os.replace(scratch, output)
         return result, note
     finally:

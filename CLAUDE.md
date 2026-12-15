@@ -46,6 +46,8 @@ Flat layout: top-level modules (`lyrics_sync`, `lyrics_sync_ui`, `video_fx`, `mo
 
 - **Inbox upload / tag trim**: `PUT /api/library/inbox/upload` streams dropped files into `inbox/`. The producer tag has `trim_start`/`trim_end` settings (`brand.trim_filter`, applied before the other effects); the Songs tab shows a strip to trim it, with `▶ With effects` to prelisten without a song.
 
+- **Sound around the logo cards** (`audio_fx.py`, `brand.finish_sound` / `finish_snippet_sound`): the producer tag has a real reverb and a delay synced to the song's tempo; the song comes in on a reverse-reverb swell of its own first seconds under the start card and sinks through a 20 kHz → 20 Hz low-pass sweep with reverb and delay under the end card. Shared by Edit exports (`routes_edit._tail_source` carries the song on past the clip) and Snippets (`routes_brand._finish_snippet`, no start card so no swell). `warp.warp_timings` drops lyric lines sung before a clip so they don't flash at 0.
+
 ## Asset conventions
 
 `PROJECT_ROOT` comes from the `LYRICS_PROJECT_ROOT` env var (set by `--project-root`), defaulting to the parent of this directory (not this directory). Under it:

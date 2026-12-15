@@ -18,8 +18,9 @@ from pathlib import Path
 
 import numpy as np
 
+import audio_fx
 from lyrics_sync import video_encode_args
-from media import duration, fade_filters, find_ffmpeg, measure_lufs
+from media import decode_stereo, duration, fade_filters, find_ffmpeg, measure_lufs
 from snippets import TRANSITIONS, card_frame_at
 
 NOTES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -35,6 +36,7 @@ DEFAULTS = {
     "level_db": -3.0,      # tag loudness relative to the music (auto_level) / plain gain (otherwise)
     "reverb": 0,           # 0-100 %
     "tone_hz": 0,          # low-pass cutoff, 0 = off
+    "delay": 0,            # 0-100 %: echoes synced to the song's tempo (a dotted eighth)
     "fade_in": 0.15,       # seconds, a soft attack
     "fade_out": 0.6,       # seconds
     "trim_start": 0.0,     # seconds cut from the start of the recording
@@ -47,9 +49,14 @@ DEFAULTS = {
     "start_in": ["fade"], "start_out": [],
     "end_in": [], "end_out": ["fade"],
     "blend_seconds": 0.8,  # the cards cross-fade with the clip (picture and sound); 0 = hard cut
+    # the song around the cards (Edit exports and Snippets)
+    "swell_seconds": 1.8,  # reverse-reverb swell of the clip's own sound into its first moment; 0 = off
+    "song_reverb": 35,     # 0-100 %: reverb on the swell and on the outro fade
+    "song_delay": 25,      # 0-100 %: delay on the swell and on the outro fade
+    "outro_sweep": True,   # the song sinks under the end card: low-pass sweep 20 kHz -> 20 Hz with reverb and delay
 }
 LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0), "fade_in": (0.0, 2.0), "blend_seconds": (0.0, 2.0),
-          "trim_start": (0.0, 600.0), "trim_end": (0.0, 600.0), "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
+          "trim_start": (0.0, 600.0), "trim_end": (0.0, 600.0), "delay": (0, 100), "swell_seconds": (0.0, 4.0), "song_reverb": (0, 100), "song_delay": (0, 100), "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
 FX_LISTS = ("start_in", "start_out", "end_in", "end_out")
 
 
@@ -63,7 +70,7 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         if isinstance(raw.get(key), list):
             chosen = set(raw[key])
             out[key] = [t for t in TRANSITIONS if t in chosen]  # the Snippets order
-    for key in ("repitch", "closest", "auto_level", "match_tempo"):
+    for key in ("repitch", "closest", "auto_level", "match_tempo", "outro_sweep"):
         if key in raw:
             out[key] = bool(raw[key])
     if raw.get("placement") in PLACEMENTS:
@@ -137,11 +144,36 @@ def _shape(settings: dict, shift: int, speed: float = 1.0) -> list[str]:
         f += _atempo(speed / r)  # undo that speed change and apply the tempo match
     if settings.get("tone_hz"):
         f.append(f"lowpass=f={int(settings['tone_hz'])}")
-    amount = float(settings.get("reverb", 0)) / 100.0
-    if amount > 0:
-        f += ["apad=pad_dur=1.5",
-              f"aecho=0.85:0.9:40|75|120|190:{0.55 * amount:.3f}|{0.45 * amount:.3f}|{0.35 * amount:.3f}|{0.25 * amount:.3f}"]
     return f
+
+
+def delay_seconds(bpm: float | None) -> float:
+    """The echo spacing: a dotted eighth note at ``bpm`` (so the repeats dance around the beat), kept in a usable range."""
+    return min(0.7, max(0.15, 0.75 * 60.0 / bpm)) if bpm and bpm > 0 else 0.375
+
+
+def _with_effects(shaped: Path, settings: dict, bpm: float | None) -> Path:
+    """``shaped`` plus the settings' reverb and delay (a real reverb tail, echoes synced to ``bpm``), written beside
+    it; the same file when both are off. The tails make the tag longer."""
+    rev = float(settings.get("reverb", 0)) / 100.0
+    dly = float(settings.get("delay", 0)) / 100.0
+    if rev <= 0 and dly <= 0:
+        return shaped
+    import soundfile as sf
+
+    x = decode_stereo(shaped, SR)
+    out = np.zeros((len(x) + int(4.0 * SR), 2), np.float32)
+    out[:len(x)] += x
+    if rev > 0:
+        r = audio_fx.reverb_wet(x, SR, seconds=0.8 + 1.7 * rev) * (0.9 * rev)
+        out[:min(len(r), len(out))] += r[:len(out)]
+    if dly > 0:
+        d = audio_fx.delay_wet(x, SR, time=delay_seconds(bpm)) * (0.8 * dly)
+        out[:min(len(d), len(out))] += d[:len(out)]
+    keep = int(np.nonzero(np.abs(out).max(axis=1) > 1e-4)[0][-1]) + 1 if np.abs(out).max() > 0 else len(x)
+    done = shaped.with_name("effects.wav")
+    sf.write(str(done), out[:keep], SR, subtype="FLOAT")
+    return done
 
 
 def trim_filter(settings: dict, total: float) -> list[str]:
@@ -171,6 +203,7 @@ def process_tag(tag: Path, out: Path, settings: dict, song_key: str | None, musi
     try:
         subprocess.run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", str(tag), "-vn", "-af",
                         ",".join(trim_filter(settings, duration(tag)) + _shape(settings, shift, speed)), str(shaped)], check=True, capture_output=True)
+        shaped = _with_effects(shaped, settings, settings["tag_bpm"] * speed)  # the tempo it plays at
         own = measure_lufs(shaped)
         if settings["auto_level"]:
             gain = music_lufs + settings["level_db"] - own if music_lufs is not None and own is not None else 0.0
@@ -314,3 +347,123 @@ def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, sec
     if res.returncode != 0:
         raise RuntimeError(f"Adding the logo failed: {res.stderr[-300:]}")
     return "re-encode"
+
+
+# ---------------- the song's sound around the cards ----------------
+
+def piece_layout(lengths: list[float], blend: float) -> tuple[float, list[float]]:
+    """How ``wrap_clip`` overlaps its pieces: the blend actually used (0 for a hard cut) and each piece's start."""
+    if blend <= 0 or len(lengths) < 2:
+        b = 0.0
+    else:
+        b = max(0.05, min(blend, *(d / 2 for d in lengths)))
+    starts, at = [], 0.0
+    for d in lengths:
+        starts.append(at)
+        at += d - b
+    return b, starts
+
+
+def sound_effects_wanted(settings: dict, has_intro: bool, has_outro: bool, has_tail: bool) -> bool:
+    return bool((has_intro and settings["swell_seconds"] > 0) or (has_outro and settings["outro_sweep"] and has_tail))
+
+
+def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, outro: Path | None, blend: float,
+                 settings: dict, bpm: float | None, tail: np.ndarray | None) -> None:
+    """Rebuild the sound of ``wrapped`` (the clip joined to its cards) and write the result, with the picture
+    copied, to ``out``. The song comes in on a reverse-reverb swell of its own first seconds (during the start
+    card) and leaves through a low-pass sweep with reverb and delay under the end card, instead of the plain
+    cross-fade. ``tail`` is the song carried on past the clip's last frame (``None``: it just ends)."""
+
+    sr = audio_fx.SR
+    pieces = [x for x in (intro, clip, outro) if x]
+    lengths = [duration(x) for x in pieces]
+    b, starts = piece_layout(lengths, blend)
+    total = starts[-1] + lengths[-1]
+    n_total, nb = int(round(total * sr)), int(round(b * sr))
+    y = np.zeros((n_total, 2), np.float32)
+    at = {id(p): int(round(s * sr)) for p, s in zip(pieces, starts)}
+    ramp_up = np.linspace(0.0, 1.0, nb, dtype=np.float32) if nb else None
+
+    def sound_of(piece: Path, length: float) -> np.ndarray:
+        a = decode_stereo(piece, sr)
+        want = int(round(length * sr))
+        return a[:want] if len(a) >= want else np.concatenate([a, np.zeros((want - len(a), 2), np.float32)])
+
+    time = delay_seconds(bpm)
+    reverb, delay = settings["song_reverb"] / 100.0, settings["song_delay"] / 100.0
+    if intro:
+        a = sound_of(intro, lengths[0])
+        g = np.ones(len(a), np.float32)
+        if nb:
+            g[-nb:] = 1.0 - ramp_up
+        audio_fx.mix_at(y, a, at[id(intro)], g)
+    a = sound_of(clip, lengths[pieces.index(clip)])
+    g = np.ones(len(a), np.float32)
+    if intro and nb:
+        g[:nb] = ramp_up
+    sweep = bool(outro) and settings["outro_sweep"] and tail is not None
+    if sweep:
+        body, last = a[:len(a) - nb], a[len(a) - nb:]
+        n_out = int(round(lengths[-1] * sr))
+        rest = tail[:max(0, n_out - len(last))]
+        rest = np.concatenate([rest, np.zeros((max(0, n_out - len(last) - len(rest)), 2), np.float32)])
+        ending = audio_fx.fade_out_sweep(np.concatenate([last, rest]), sr, reverb=reverb, delay=delay, delay_time=time)
+        audio_fx.mix_at(y, body, at[id(clip)], g[:len(body)])
+        audio_fx.mix_at(y, ending, at[id(outro)])
+    else:
+        if outro and nb:
+            g[-nb:] = 1.0 - ramp_up
+        audio_fx.mix_at(y, a, at[id(clip)], g)
+    if outro:
+        ao = sound_of(outro, lengths[-1])
+        go = np.ones(len(ao), np.float32)
+        if nb:
+            go[:nb] = ramp_up
+        audio_fx.mix_at(y, ao, at[id(outro)], go)
+    if intro and settings["swell_seconds"] > 0:
+        pre = audio_fx.reverse_swell(a, sr, source_seconds=3.0, tail_seconds=float(settings["swell_seconds"]),
+                                     reverb=max(reverb, 0.15), delay=delay, delay_time=time)
+        audio_fx.mix_at(y, pre, at[id(clip)] - len(pre))
+    mux_sound(wrapped, y, out, total)
+
+
+def mux_sound(video: Path, sound: np.ndarray, out: Path, seconds: float, sr: int = audio_fx.SR) -> None:
+    """``video``'s picture (copied) with ``sound`` as its audio, ``seconds`` long, written to ``out``."""
+    import soundfile as sf
+
+    peak = float(np.abs(sound).max())
+    if peak > 0.98:
+        sound = sound * (0.98 / peak)
+    work = out.with_suffix(".final.wav")
+    try:
+        sf.write(str(work), sound, sr, subtype="FLOAT")
+        res = subprocess.run([find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-i", str(video), "-i", str(work),
+                              "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-ar", str(sr),
+                              "-t", f"{seconds:.3f}", "-movflags", "+faststart", str(out)], capture_output=True, text=True)
+    finally:
+        work.unlink(missing_ok=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"Finishing the sound failed: {res.stderr[-300:]}")
+
+
+def finish_snippet_sound(video: Path, out: Path, *, clip_seconds: float, settings: dict, bpm: float | None,
+                         tag: np.ndarray | None) -> bool:
+    """A finished snippet (clip then end card, its song playing on whole under the card) with the shared ending: the
+    song sinks through the low-pass sweep with reverb and delay across the card, and the producer ``tag`` (already
+    processed for the song) plays on the card. ``False`` when there was nothing to do (no sound)."""
+    sr = audio_fx.SR
+    sound = decode_stereo(video, sr)
+    if not len(sound):
+        return False
+    total = duration(video)
+    want = int(round(total * sr))
+    sound = sound[:want] if len(sound) >= want else np.concatenate([sound, np.zeros((want - len(sound), 2), np.float32)])
+    at = min(len(sound), int(round(clip_seconds * sr)))
+    if settings["outro_sweep"] and len(sound) - at > 16:
+        sound[at:] = audio_fx.fade_out_sweep(sound[at:], sr, reverb=settings["song_reverb"] / 100.0,
+                                             delay=settings["song_delay"] / 100.0, delay_time=delay_seconds(bpm))
+    if tag is not None and len(tag):
+        audio_fx.mix_at(sound, tag, at)
+    mux_sound(video, sound, out, total, sr)
+    return True

@@ -68,6 +68,21 @@ def decode_mono(path: Path, sr: int, start: float = 0.0, length: float | None = 
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
 
 
+def decode_stereo(path: Path, sr: int = 48000, start: float = 0.0, length: float | None = None) -> np.ndarray:
+    """A stretch of a file's sound as stereo float32 ``(samples, 2)`` at ``sr`` Hz; empty when it has no sound."""
+    cmd = [find_ffmpeg(), "-v", "error"]
+    if start > 0:
+        cmd += ["-ss", f"{start:.3f}"]
+    cmd += ["-i", str(path)]
+    if length:
+        cmd += ["-t", f"{length:.3f}"]
+    cmd += ["-vn", "-ac", "2", "-ar", str(sr), "-f", "f32le", "-"]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        return np.zeros((0, 2), np.float32)
+    return np.frombuffer(proc.stdout, dtype=np.float32).reshape(-1, 2).copy()
+
+
 def measure_lufs(path: Path, start: float = 0.0, length: float | None = None) -> float | None:
     """Integrated loudness (LUFS, EBU R128) of a stretch of a file; ``None`` when silent or unreadable."""
     cmd = [find_ffmpeg(), "-hide_banner", "-nostats"]

@@ -292,6 +292,41 @@ class TestSnippetApi(unittest.TestCase):
             self.client.get("/api/video/snippet/..%2F..%2Fsong%20-%20lyrics.mp4", params={"song": "song"}).status_code, 404)
         self.assertEqual(self.client.get("/api/video/snippet/x.mp4", params={"song": "../other"}).status_code, 404)
 
+    def test_the_song_sinks_under_the_end_card_and_the_tag_plays_on_it(self):
+        import numpy as np
+        from test_brand import make_tag
+
+        import media
+
+        def audio(job):
+            return media.decode_stereo(self.root / "songs" / "song" / "exports" / "mobile" / "snippets" / job, 48000)
+
+        def rms(x):
+            return float(np.sqrt(np.mean(np.square(x)))) if len(x) else 0.0
+
+        folder = self.root / "songs" / "song" / "exports" / "mobile" / "snippets"
+        cfg = {"start": 0.5, "end": 2.0, "card_duration": 2, "fade_in": False}
+        res = self.client.post("/api/snippet", json={"song_name": "song", "config": cfg})
+        job = lyrics_sync_ui.jobs[res.json()["job_id"]]
+        self.assertEqual(job.status, "completed", job.message)
+        self.assertIn("sinks under the end card", job.message)
+        clip_end = 1.5  # the snippet's clip part: 0.5 s .. 2.0 s of the source
+        a = audio(next(folder.glob("*.mp4")).name)
+        self.assertGreater(rms(a[int((clip_end - 0.3) * 48000):int(clip_end * 48000)]), 0.04)  # the song plays whole up to the card
+        self.assertLess(rms(a[-int(0.2 * 48000):]), 0.01)  # and has sunk away by the end
+        # with the producer tag on the end card
+        tag = make_tag(self.root / "t.wav", seconds=1.0)
+        self.client.put("/api/brand/tag", params={"filename": "t.wav"}, content=tag.read_bytes())
+        self.client.put("/api/brand/settings", json={"settings": {"placement": "end", "reverb": 0, "delay": 0, "auto_level": False,
+                                                                  "level_db": 0, "outro_sweep": True, "match_tempo": False}})
+        cfg2 = {**cfg, "start": 0.4, "end": 1.9}
+        res = self.client.post("/api/snippet", json={"song_name": "song", "config": cfg2})
+        job = lyrics_sync_ui.jobs[res.json()["job_id"]]
+        self.assertEqual(job.status, "completed", job.message)
+        self.assertIn("producer tag", job.message)
+        b = audio(max(folder.glob("*.mp4"), key=lambda p: p.stat().st_mtime).name)
+        self.assertGreater(rms(b[int(1.7 * 48000):int(2.4 * 48000)]), rms(a[int(1.7 * 48000):int(2.4 * 48000)]) + 0.01)
+
     def test_transition_preview_goes_to_previews(self):
         res = self.client.post("/api/snippet-preview", json={"song_name": "song", "config": {"start": 0, "end": 3}})
         job = lyrics_sync_ui.jobs[res.json()["job_id"]]

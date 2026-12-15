@@ -11,12 +11,14 @@ import tempfile
 import threading
 from pathlib import Path
 
+import numpy as np
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audio_analysis
+import audio_fx
 import brand
 import editor
 import library
@@ -296,8 +298,16 @@ def _render_cards(settings: dict, logo: Path | None, text_end: str, w: int, h: i
     return intro, outro
 
 
+def _tail_audio(tail_src: tuple[Path, float] | None, seconds: float) -> np.ndarray | None:
+    """The song carried on for ``seconds`` past the clip's end: ``tail_src`` = (file, where it continues)."""
+    if tail_src is None or seconds <= 0:
+        return None
+    sound = media.decode_stereo(tail_src[0], audio_fx.SR, max(0.0, tail_src[1]), seconds)
+    return sound if len(sound) else None
+
+
 def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, work: Path, job,
-                 version: dict | None = None) -> str:
+                 version: dict | None = None, tail_src: tuple[Path, float] | None = None) -> str:
     """Wrap the finished edit in ``scratch`` with the logo cards and the song's version of the tag."""
     job.progress = 95.0
     job.message = "Preparing the tag..."
@@ -325,8 +335,51 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
     wrapped = work / "wrapped.mp4"
     brand.wrap_clip(scratch, wrapped, width=w, height=h, fps=info["fps"], seconds=info["duration"],
                     intro_video=intro, outro_video=outro, blend=settings["blend_seconds"])
+    tail = None
+    if outro:  # the song carries on for as long as the end card is on screen (less the part that overlaps the clip)
+        overlap = brand.piece_layout([media.duration(x) for x in (intro, scratch, outro) if x], settings["blend_seconds"])[0]
+        tail = _tail_audio(tail_src, media.duration(outro) - overlap)
+    sound_note = ""
+    if brand.sound_effects_wanted(settings, bool(intro), bool(outro), tail is not None):
+        job.message = "Fading the song in and out..."
+        bpm = (version or _brand_for_song(owner)).get("bpm")
+        finished = work / "finished.mp4"
+        brand.finish_sound(wrapped, finished, clip=scratch, intro=intro, outro=outro, blend=settings["blend_seconds"],
+                           settings=settings, bpm=bpm, tail=tail)
+        os.replace(finished, wrapped)
+        parts = []
+        if intro and settings["swell_seconds"] > 0:
+            parts.append("fades in on a reverse swell")
+        if outro and settings["outro_sweep"] and tail is not None:
+            parts.append("sinks under the end card")
+        sound_note = f" The song {' and '.join(parts)}." if parts else ""
     os.replace(wrapped, scratch)
     joins = bool(d_in) + bool(d_out)
     result["seconds"] = result["seconds"] + d_in + d_out - settings["blend_seconds"] * joins
     result["brand"] = {"intro": d_in, "outro": d_out}
-    return " With the logo" + (" and tag" if tag_wav else "") + "." + note
+    return " With the logo" + (" and tag" if tag_wav else "") + "." + note + sound_note
+
+
+def _finish_snippet(owner: library.Song, video: Path, clip_seconds: float, version: dict | None = None) -> str:
+    """The shared ending for a rendered snippet: the song sinks under the end card (low-pass sweep with reverb and
+    delay) and the producer tag plays on it, as in an Edit export. Returns a note; the file is replaced in place."""
+    st = _brand_state()
+    settings = st["settings"]
+    want_tag = bool(st["tag"]) and settings["placement"] in ("end", "both")
+    if not (settings["outro_sweep"] or want_tag):
+        return ""
+    work = Path(tempfile.mkdtemp(prefix="snippet_sound_"))
+    try:
+        bp = _brand_for_song(owner, version)
+        tag = None
+        if want_tag:
+            tag_wav = work / "tag.wav"
+            _tag_for_song(bp, tag_wav, media.measure_lufs(video))
+            tag = media.decode_stereo(tag_wav, audio_fx.SR)
+        finished = work / "snippet.mp4"
+        if not brand.finish_snippet_sound(video, finished, clip_seconds=clip_seconds, settings=settings, bpm=bp["bpm"], tag=tag):
+            return ""
+        os.replace(finished, video)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return " The song sinks under the end card" * bool(settings["outro_sweep"]) + (" with the producer tag" if want_tag else "") + "."

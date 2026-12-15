@@ -419,7 +419,7 @@ def _lowpass_stages(start: float, length: float, stages: int = 5) -> str:
     return ",".join(out)
 
 
-def _audio_filter(cfg: SnippetConfig, total: float, offset: float = 0.0) -> str:
+def _audio_filter(cfg: SnippetConfig, total: float, offset: float = 0.0, shared_fade: bool = False) -> str:
     """Soft audio ending: the fade-out is curved and also closes a low-pass (the music "sinks").
 
     ``offset`` > 0 means the audio input was already cut to start that many seconds into the
@@ -428,6 +428,9 @@ def _audio_filter(cfg: SnippetConfig, total: float, offset: float = 0.0) -> str:
     parts = []
     if cfg.fade_in and offset <= 0:
         parts.append(afade("in", 0.0, cfg.fade_in_seconds, "qsin"))
+    if shared_fade:  # the song carries on, whole, under the card: brand.py's low-pass sweep ends it afterwards
+        parts.append(f"apad=whole_dur={total - offset:.3f}")
+        return ",".join(parts)
     if cfg.music_under_card:
         d = max(0.1, min(cfg.music_fade_out, total - offset))
         st = max(0.0, total - d)
@@ -455,8 +458,10 @@ def render_snippet(
     preset: str = "medium",
     crf: int = 16,
     beats: np.ndarray | None = None,
+    shared_fade: bool = False,
 ) -> Path:
-    """Render the snippet (clip + transition + end card) to ``output``.
+    """Render the snippet (clip + transition + end card) to ``output``. ``shared_fade`` leaves the song's ending to
+    ``brand.finish_snippet_sound`` (it only fades in here).
 
     ``window`` = (from, to) in snippet time renders only that part (used by the quick transition
     preview); ``max_width`` downsizes it. The output is written to a scratch file and only moved
@@ -491,7 +496,7 @@ def render_snippet(
     # The fades are defined on the whole snippet timeline; a partial window seeks the audio
     # straight to its start and shifts them (decoding the unused lead-in is slow and, on long
     # clips, made ffmpeg fail with "Result too large").
-    afilter = _audio_filter(cfg, total, w0)
+    afilter = _audio_filter(cfg, total, w0, shared_fade)
     cmd = [
         ffmpeg, "-hide_banner", "-v", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-framerate", f"{fps}",
