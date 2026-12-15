@@ -581,14 +581,7 @@
             <input type="range" id="brandBlend" min="0" max="2" step="0.1" value="0.8"></div>
           <div class="control-group"><label for="brandFxSec">Effect length (<span id="brandFxSecVal">0.6</span> s)</label>
             <input type="range" id="brandFxSec" min="0.2" max="1.5" step="0.1" value="0.6"></div>
-          <div class="section-title"><span>The song around the cards</span></div>
-          <div class="control-group"><label for="brandSwell">Fade in: reverse swell of the song's first seconds (<span id="brandSwellVal">1.8</span> s, 0 = off)</label>
-            <input type="range" id="brandSwell" min="0" max="4" step="0.1" value="1.8"></div>
-          <div class="edit-toggles edit-looks"><label><input type="checkbox" id="brandSweep"> Fade out: low-pass sweep 20 kHz → 20 Hz under the end card</label></div>
-          <div class="control-group"><label for="brandSongRev">Song reverb on the fades (<span id="brandSongRevVal">35</span> %)</label>
-            <input type="range" id="brandSongRev" min="0" max="100" step="5" value="35"></div>
-          <div class="control-group"><label for="brandSongDelay">Song delay on the fades (<span id="brandSongDelayVal">25</span> %)</label>
-            <input type="range" id="brandSongDelay" min="0" max="100" step="5" value="25"></div>
+          <p class="fx-note">The fades of the song around the cards (reverse swell, low-pass sweep) are set per song, in the song's own panel.</p>
           <div class="songs-row">
             <button id="btnBrandCardStart" class="btn-tiny" type="button">▶ Preview the start card</button>
             <button id="btnBrandCardEnd" class="btn-tiny" type="button">▶ Preview the end card</button>
@@ -637,6 +630,42 @@
           <input type="file" id="verFile" accept=".wav,.mp3,.flac,.m4a,audio/*" hidden>
         </div>
         <div id="verNote" class="lines-meta"></div>
+      </div>
+
+      <div class="panel-section" id="songsSecSound" hidden>
+        <div class="section-title"><span>Fades around the logo cards (this song)</span></div>
+        <div class="fx-note" id="fxNote">Used by this song's Edit exports and Snippets. They start from the song's tempo.</div>
+        <div class="section-title"><span>Fade in: reverse swell</span></div>
+        <div class="control-group"><label for="fxSwell">Swell length (<span id="fxSwellVal">3.6</span> s, 0 = off)</label>
+          <input type="range" id="fxSwell" min="0" max="8" step="0.1" value="3.6"></div>
+        <div class="control-group"><label for="fxSwellSrc">Played backwards: the clip's first (<span id="fxSwellSrcVal">4</span> s)</label>
+          <input type="range" id="fxSwellSrc" min="1" max="10" step="0.5" value="4"></div>
+        <div class="control-group"><label for="fxSwellRev">Reverb (<span id="fxSwellRevVal">40</span> %)</label>
+          <input type="range" id="fxSwellRev" min="0" max="100" step="5" value="40"></div>
+        <div class="control-group"><label for="fxSwellDel">Delay (<span id="fxSwellDelVal">30</span> %)</label>
+          <input type="range" id="fxSwellDel" min="0" max="100" step="5" value="30"></div>
+        <div class="control-group"><label for="fxSwellLvl">Level against the clip (<span id="fxSwellLvlVal">-4</span> dB)</label>
+          <input type="range" id="fxSwellLvl" min="-20" max="6" step="1" value="-4"></div>
+        <div class="section-title"><span>Fade out: low-pass sweep under the end card</span></div>
+        <div class="edit-toggles edit-looks"><label><input type="checkbox" id="fxSweep"> The song sinks under the end card</label></div>
+        <div class="control-group"><label for="fxOutSec">End card lasts at least (<span id="fxOutSecVal">2</span> s)</label>
+          <input type="range" id="fxOutSec" min="1" max="8" step="0.1" value="2"></div>
+        <div class="control-group"><label for="fxFrom">The filter closes from</label>
+          <select id="fxFrom" class="text-input">
+            <option value="20000">20 kHz (everything is heard)</option><option value="12000">12 kHz</option>
+            <option value="8000">8 kHz</option><option value="4000">4 kHz</option></select></div>
+        <div class="control-group"><label for="fxTo">down to</label>
+          <select id="fxTo" class="text-input">
+            <option value="20">20 Hz (silence)</option><option value="50">50 Hz</option>
+            <option value="100">100 Hz</option><option value="200">200 Hz</option><option value="500">500 Hz</option></select></div>
+        <div class="control-group"><label for="fxOutRev">Reverb (<span id="fxOutRevVal">35</span> %)</label>
+          <input type="range" id="fxOutRev" min="0" max="100" step="5" value="35"></div>
+        <div class="control-group"><label for="fxOutDel">Delay (<span id="fxOutDelVal">25</span> %)</label>
+          <input type="range" id="fxOutDel" min="0" max="100" step="5" value="25"></div>
+        <div class="songs-row">
+          <button id="btnFxSong" class="btn-tiny" type="button" title="Swell and end card from this song's tempo">Start from the song's tempo</button>
+          <button id="btnFxDefaults" class="btn-tiny" type="button" title="Drop this song's own values">Use the project defaults</button>
+        </div>
       </div>
 
       <div class="panel-section" id="songsSecLyrics" hidden>
@@ -986,5 +1015,6 @@
   <script src="/static/brand.js"></script>
   <script src="/static/songs.js"></script>
   <script src="/static/drive.js"></script>
+  <script src="/static/songfx.js"></script>
 </body>
 </html>

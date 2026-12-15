@@ -49,21 +49,47 @@ DEFAULTS = {
     "start_in": ["fade"], "start_out": [],
     "end_in": [], "end_out": ["fade"],
     "blend_seconds": 0.8,  # the cards cross-fade with the clip (picture and sound); 0 = hard cut
-    # the song around the cards (Edit exports and Snippets)
-    "swell_seconds": 1.8,  # reverse-reverb swell of the clip's own sound into its first moment; 0 = off
-    "song_reverb": 35,     # 0-100 %: reverb on the swell and on the outro fade
-    "song_delay": 25,      # 0-100 %: delay on the swell and on the outro fade
-    "outro_sweep": True,   # the song sinks under the end card: low-pass sweep 20 kHz -> 20 Hz with reverb and delay
+    # the song around the cards (Edit exports and Snippets); a song's own values (song.json "sound") override these
+    "swell_seconds": 3.6,  # fade in: how far ahead of the clip the reverse-reverb swell starts; 0 = off
+    "swell_source": 4.0,   # seconds of the clip's start that are played backwards to make it
+    "swell_reverb": 40,    # 0-100 %
+    "swell_delay": 30,     # 0-100 %
+    "swell_level_db": -4.0,  # against the clip's own level
+    "outro_sweep": True,   # fade out: the song sinks under the end card through a low-pass sweep
+    "outro_seconds": 2.0,  # shortest the end card lasts (the sweep runs across it)
+    "outro_from_hz": 20000.0,
+    "outro_to_hz": 20.0,
+    "outro_reverb": 35,    # 0-100 %
+    "outro_delay": 25,     # 0-100 %
 }
 LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0), "fade_in": (0.0, 2.0), "blend_seconds": (0.0, 2.0),
-          "trim_start": (0.0, 600.0), "trim_end": (0.0, 600.0), "delay": (0, 100), "swell_seconds": (0.0, 4.0), "song_reverb": (0, 100), "song_delay": (0, 100), "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
+          "trim_start": (0.0, 600.0), "trim_end": (0.0, 600.0), "delay": (0, 100), "swell_seconds": (0.0, 8.0), "swell_source": (1.0, 10.0), "swell_reverb": (0, 100), "swell_delay": (0, 100),
+          "swell_level_db": (-20.0, 6.0), "outro_seconds": (1.0, 8.0), "outro_from_hz": (1000.0, 22000.0), "outro_to_hz": (20.0, 2000.0),
+          "outro_reverb": (0, 100), "outro_delay": (0, 100), "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
 FX_LISTS = ("start_in", "start_out", "end_in", "end_out")
+
+
+# the song's own sound settings (song.json "sound") may override these; everything else is project-wide
+SOUND_KEYS = ("swell_seconds", "swell_source", "swell_reverb", "swell_delay", "swell_level_db", "outro_sweep", "outro_seconds",
+              "outro_from_hz", "outro_to_hz", "outro_reverb", "outro_delay")
+_LEGACY = {"song_reverb": ("swell_reverb", "outro_reverb"), "song_delay": ("swell_delay", "outro_delay")}
+
+
+def _upgraded(d: dict | None) -> dict:
+    """Settings saved before the swell and the outro had their own reverb and delay: the shared value goes to both."""
+    d = dict(d) if isinstance(d, dict) else {}
+    for old, news in _LEGACY.items():
+        if old in d:
+            for k in news:
+                d.setdefault(k, d[old])
+            del d[old]
+    return d
 
 
 def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
     """Validated settings (never trusts the browser); missing keys come from ``base`` / the defaults."""
-    out = {**DEFAULTS, **(base or {})}
-    raw = raw if isinstance(raw, dict) else {}
+    out = {**DEFAULTS, **_upgraded(base)}
+    raw = _upgraded(raw)
     if raw.get("tag_note") in NOTES:
         out["tag_note"] = raw["tag_note"]
     for key in FX_LISTS:
@@ -87,6 +113,23 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
 
 
 # ---------------- key ----------------
+
+def song_settings(settings: dict, sound: dict | None) -> dict:
+    """The project's ``settings`` with one song's own sound values (``Song.sound``) on top."""
+    own = {k: v for k, v in (sound or {}).items() if k in SOUND_KEYS}
+    return clean_settings(own, settings)
+
+
+def suggest_sound(bpm: float | None) -> dict:
+    """A song's starting sound settings from its tempo: the swell is the default length (3.6 s) rounded to whole beats,
+    so it starts on a beat, and the end card lasts six beats, both kept in a musical range. ``{}`` when the tempo is
+    unknown."""
+    if not bpm or bpm <= 0:
+        return {}
+    beat = 60.0 / float(bpm)
+    swell = max(1, round(DEFAULTS["swell_seconds"] / beat)) * beat
+    return {"swell_seconds": round(min(6.0, max(2.0, swell)), 1), "outro_seconds": round(min(4.0, max(2.0, 6 * beat)), 1)}
+
 
 def target_note(song_key: str | None) -> str | None:
     """The note the tag should sound on for a song key such as ``"E minor"``: the tonic of a major key,
@@ -391,7 +434,7 @@ def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, ou
         return a[:want] if len(a) >= want else np.concatenate([a, np.zeros((want - len(a), 2), np.float32)])
 
     time = delay_seconds(bpm)
-    reverb, delay = settings["song_reverb"] / 100.0, settings["song_delay"] / 100.0
+    out_rev, out_del = settings["outro_reverb"] / 100.0, settings["outro_delay"] / 100.0
     if intro:
         a = sound_of(intro, lengths[0])
         g = np.ones(len(a), np.float32)
@@ -408,7 +451,8 @@ def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, ou
         n_out = int(round(lengths[-1] * sr))
         rest = tail[:max(0, n_out - len(last))]
         rest = np.concatenate([rest, np.zeros((max(0, n_out - len(last) - len(rest)), 2), np.float32)])
-        ending = audio_fx.fade_out_sweep(np.concatenate([last, rest]), sr, reverb=reverb, delay=delay, delay_time=time)
+        ending = audio_fx.fade_out_sweep(np.concatenate([last, rest]), sr, reverb=out_rev, delay=out_del, delay_time=time,
+                                         f_start=settings["outro_from_hz"], f_end=settings["outro_to_hz"])
         audio_fx.mix_at(y, body, at[id(clip)], g[:len(body)])
         audio_fx.mix_at(y, ending, at[id(outro)])
     else:
@@ -422,8 +466,9 @@ def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, ou
             go[:nb] = ramp_up
         audio_fx.mix_at(y, ao, at[id(outro)], go)
     if intro and settings["swell_seconds"] > 0:
-        pre = audio_fx.reverse_swell(a, sr, source_seconds=3.0, tail_seconds=float(settings["swell_seconds"]),
-                                     reverb=max(reverb, 0.15), delay=delay, delay_time=time)
+        pre = audio_fx.reverse_swell(a, sr, source_seconds=float(settings["swell_source"]),
+                                     tail_seconds=float(settings["swell_seconds"]), reverb=settings["swell_reverb"] / 100.0,
+                                     delay=settings["swell_delay"] / 100.0, delay_time=time, level_db=float(settings["swell_level_db"]))
         audio_fx.mix_at(y, pre, at[id(clip)] - len(pre))
     mux_sound(wrapped, y, out, total)
 
@@ -461,8 +506,9 @@ def finish_snippet_sound(video: Path, out: Path, *, clip_seconds: float, setting
     sound = sound[:want] if len(sound) >= want else np.concatenate([sound, np.zeros((want - len(sound), 2), np.float32)])
     at = min(len(sound), int(round(clip_seconds * sr)))
     if settings["outro_sweep"] and len(sound) - at > 16:
-        sound[at:] = audio_fx.fade_out_sweep(sound[at:], sr, reverb=settings["song_reverb"] / 100.0,
-                                             delay=settings["song_delay"] / 100.0, delay_time=delay_seconds(bpm))
+        sound[at:] = audio_fx.fade_out_sweep(sound[at:], sr, reverb=settings["outro_reverb"] / 100.0,
+                                             delay=settings["outro_delay"] / 100.0, delay_time=delay_seconds(bpm),
+                                             f_start=settings["outro_from_hz"], f_end=settings["outro_to_hz"])
     if tag is not None and len(tag):
         audio_fx.mix_at(sound, tag, at)
     mux_sound(video, sound, out, total, sr)

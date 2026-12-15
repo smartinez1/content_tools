@@ -222,6 +222,16 @@ class Song:
             self.data.pop("analysis_override", None)
         self.save()
 
+    @property
+    def sound(self) -> dict:
+        """This song's own settings for the fades around the logo cards (see ``brand.SOUND_KEYS``); empty = project defaults."""
+        s = self.data.get("sound")  # absent until set: a song that was never set up still gets its tempo-based start
+        return dict(s) if isinstance(s, dict) else {}
+
+    def set_sound(self, values: dict) -> None:
+        self.data["sound"] = dict(values)
+        self.save()
+
     def set_analysis(self, result: dict) -> None:
         self.data["analysis"] = {**result, "stamp": self._master_stamp()}
         self.save()

@@ -14,9 +14,7 @@
     fadeIn: $("brandFadeIn"), fadeInVal: $("brandFadeInVal"), blend: $("brandBlend"), blendVal: $("brandBlendVal"),
     fx2: $("btnBrandFx"), strip: $("brandStrip"), sel: $("brandStripSel"), head: $("brandStripHead"),
     trimStart: $("brandTrimStart"), trimEnd: $("brandTrimEnd"), btnSel: $("btnBrandSel"), trimReset: $("btnBrandTrimReset"),
-    delay: $("brandDelay"), delayVal: $("brandDelayVal"), swell: $("brandSwell"), swellVal: $("brandSwellVal"),
-    sweep: $("brandSweep"), songRev: $("brandSongRev"), songRevVal: $("brandSongRevVal"), songDelay: $("brandSongDelay"),
-    songDelayVal: $("brandSongDelayVal"),
+    delay: $("brandDelay"), delayVal: $("brandDelayVal"),
     cardVideo: $("brandCardVideo"), cardStart: $("btnBrandCardStart"), cardEnd: $("btnBrandCardEnd"),
   };
   const CHIPS = { start_in: $("brandStartIn"), start_out: $("brandStartOut"), end_in: $("brandEndIn"), end_out: $("brandEndOut") };
@@ -80,13 +78,6 @@
     els.reverbVal.textContent = Math.round(s.reverb);
     els.delay.value = s.delay;
     els.delayVal.textContent = Math.round(s.delay);
-    els.swell.value = s.swell_seconds;
-    els.swellVal.textContent = Number(s.swell_seconds).toFixed(1);
-    els.sweep.checked = s.outro_sweep;
-    els.songRev.value = s.song_reverb;
-    els.songRevVal.textContent = Math.round(s.song_reverb);
-    els.songDelay.value = s.song_delay;
-    els.songDelayVal.textContent = Math.round(s.song_delay);
     const hz = String(Math.round(s.tone_hz));
     if (![...els.tone.options].some((o) => o.value === hz)) els.tone.add(new Option(`${hz} Hz`, hz));
     els.tone.value = hz;
@@ -137,8 +128,6 @@
       trim_start: trim[0] > 0.005 ? trim[0] : 0, trim_end: trim[1] < full() - 0.005 ? trim[1] : 0,
       repitch: els.repitch.checked, closest: els.closest.checked, tag_note: els.tagNote.value,
       auto_level: els.auto.checked, level_db: Number(els.level.value), reverb: Number(els.reverb.value), delay: Number(els.delay.value),
-      swell_seconds: Number(els.swell.value), outro_sweep: els.sweep.checked,
-      song_reverb: Number(els.songRev.value), song_delay: Number(els.songDelay.value),
       tone_hz: Number(els.tone.value), fade_out: Number(els.fade.value), fade_in: Number(els.fadeIn.value), blend_seconds: Number(els.blend.value), placement: els.place.value,
       tag_bpm: Number(els.bpm.value) || 140, match_tempo: els.match.checked, fx_seconds: Number(els.fxSec.value),
       start_in: [...fxChosen.start_in], start_out: [...fxChosen.start_out], end_in: [...fxChosen.end_in], end_out: [...fxChosen.end_out],
@@ -238,14 +227,8 @@
     };
     els.cardStart.addEventListener("click", () => showCard("start", els.cardStart));
     els.cardEnd.addEventListener("click", () => showCard("end", els.cardEnd));
-    [els.delay, els.swell, els.songRev, els.songDelay].forEach((c) => c.addEventListener("input", () => {
-      els.delayVal.textContent = els.delay.value;
-      els.swellVal.textContent = Number(els.swell.value).toFixed(1);
-      els.songRevVal.textContent = els.songRev.value;
-      els.songDelayVal.textContent = els.songDelay.value;
-    }));
-    [els.delay, els.swell, els.songRev, els.songDelay].forEach((c) => c.addEventListener("change", saveSoon));
-    els.sweep.addEventListener("change", saveSoon);
+    els.delay.addEventListener("input", () => { els.delayVal.textContent = els.delay.value; });
+    els.delay.addEventListener("change", saveSoon);
     [els.level, els.reverb, els.fade, els.fadeIn, els.blend].forEach((c) => c.addEventListener("input", () => {
       els.fadeInVal.textContent = Number(els.fadeIn.value).toFixed(2);
       els.blendVal.textContent = Number(els.blend.value).toFixed(1);

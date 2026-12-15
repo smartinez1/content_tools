@@ -90,6 +90,37 @@ class TestFinishSound(unittest.TestCase):
         self.assertGreater(rms(a[int(1.2 * SR):int(1.5 * SR)] - b[int(1.2 * SR):int(1.5 * SR)]),
                            rms(a[int(0.1 * SR):int(0.4 * SR)] - b[int(0.1 * SR):int(0.4 * SR)]))
 
+    def test_the_swell_length_and_the_card_length_follow_the_settings(self):
+        wrapped = self.wrap()
+        s = {**self.settings, "outro_sweep": False, "swell_reverb": 80}
+        outs = {}
+        for secs in (0.4, 1.4):
+            outs[secs] = self.d / f"s{secs}.mp4"
+            brand.finish_sound(wrapped, outs[secs], clip=self.clip, intro=self.intro, outro=self.outro, blend=0.5,
+                               settings={**s, "swell_seconds": secs}, bpm=120.0, tail=None)
+        plain = self.d / "p.mp4"
+        brand.finish_sound(wrapped, plain, clip=self.clip, intro=self.intro, outro=self.outro, blend=0.5,
+                           settings={**s, "swell_seconds": 0}, bpm=120.0, tail=None)
+        base = media.decode_stereo(plain, SR)
+        early = slice(int(0.7 * SR), int(1.05 * SR))  # ahead of the clip (it starts at 1.5 s)
+        short = media.decode_stereo(outs[0.4], SR)
+        long = media.decode_stereo(outs[1.4], SR)
+        self.assertLess(rms(short[early] - base[early]), 0.001)  # a 0.4 s swell (from 1.1 s) has not started yet
+        self.assertGreater(rms(long[early] - base[early]), 0.003)  # a 1.4 s one (from 0.1 s) is already building
+        d_in, d_out = brand.card_seconds(self.settings, 0.0, "start", True, True, outro_min=5.0)
+        self.assertEqual(d_out, 5.0)
+
+    def test_the_sweep_range_is_configurable(self):
+        wrapped = self.wrap()
+        gentle = self.d / "g.mp4"
+        brand.finish_sound(wrapped, gentle, clip=self.clip, intro=self.intro, outro=self.outro, blend=0.5,
+                           settings={**self.settings, "swell_seconds": 0, "outro_from_hz": 4000.0, "outro_to_hz": 500.0},
+                           bpm=120.0, tail=self.tail(2.5))
+        y = media.decode_stereo(gentle, SR)
+        # the filter only closes down to 500 Hz: the 440 Hz test tone is gone before the end all the same (below the cutoff it
+        # survives, so this one keeps sounding where the 20 Hz sweep would have silenced it)
+        self.assertGreater(rms(y[int(7.2 * SR):int(7.5 * SR)]), 0.001)
+
     def test_nothing_to_do_without_the_effects(self):
         s = {**self.settings, "swell_seconds": 0, "outro_sweep": False}
         self.assertFalse(brand.sound_effects_wanted(s, True, True, True))

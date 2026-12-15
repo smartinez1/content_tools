@@ -55,6 +55,7 @@ def _song_analysis(owner: library.Song, refresh: bool = False) -> dict | None:
                 raise HTTPException(status_code=422, detail=f"Could not analyse the master: {e}")
             owner.set_analysis(fresh)
             cached = owner.analysis
+            _init_sound(owner, cached)
     return cached
 
 
@@ -91,6 +92,57 @@ def set_song_analysis(song_id: str, payload: dict = Body(...)):
         changes["key"] = v
     owner.set_override(**changes)
     return owner.analysis
+
+
+def _sound_settings(owner: library.Song) -> dict:
+    """The project's brand settings with this song's own fade settings on top."""
+    return brand.song_settings(_brand_state()["settings"], owner.sound)
+
+
+def _init_sound(owner: library.Song, analysis: dict | None) -> None:
+    """Give a song its starting fade settings from its tempo, once (never over values it already has)."""
+    if "sound" in owner.data or not analysis:  # set up already (an empty block means: use the project defaults)
+        return
+    start = brand.suggest_sound(analysis.get("bpm"))
+    if start:
+        owner.set_sound(start)
+
+
+def _sound_state(owner: library.Song) -> dict:
+    effective = _sound_settings(owner)
+    a = owner.analysis or {}
+    return {"values": {k: effective[k] for k in brand.SOUND_KEYS}, "own": owner.sound,
+            "suggested": brand.suggest_sound(a.get("bpm")), "bpm": a.get("bpm")}
+
+
+@router.get("/api/library/songs/{song_id}/sound")
+def get_song_sound(song_id: str):
+    """The fades around the logo cards for this song: the values in use, and what the song itself has set."""
+    owner = ui.song_or_404(song_id)
+    _init_sound(owner, owner.analysis)  # an analysed song that has none yet gets its tempo-based start
+    return _sound_state(owner)
+
+
+@router.put("/api/library/songs/{song_id}/sound")
+def put_song_sound(song_id: str, payload: dict = Body(...)):
+    owner = ui.song_or_404(song_id)
+    given = payload.get("values")
+    if not isinstance(given, dict):
+        raise HTTPException(status_code=400, detail="values must be an object")
+    cleaned = brand.clean_settings({k: v for k, v in given.items() if k in brand.SOUND_KEYS}, _sound_settings(owner))
+    owner.set_sound({k: cleaned[k] for k in brand.SOUND_KEYS})
+    return _sound_state(owner)
+
+
+@router.post("/api/library/songs/{song_id}/sound/reset")
+def reset_song_sound(song_id: str, payload: dict = Body(default={})):
+    """``mode`` "song": start again from the song's tempo; "defaults": no values of its own (the project's apply)."""
+    owner = ui.song_or_404(song_id)
+    mode = payload.get("mode")
+    if mode not in ("song", "defaults"):
+        raise HTTPException(status_code=400, detail='mode must be "song" or "defaults"')
+    owner.set_sound(brand.suggest_sound((owner.analysis or {}).get("bpm")) if mode == "song" else {})
+    return _sound_state(owner)
 
 
 def brand_dir() -> Path:
@@ -313,7 +365,7 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
     job.message = "Preparing the tag..."
     info = editor.probe(scratch)
     w, h = info["width"], info["height"]
-    settings = _brand_state()["settings"]
+    settings = _sound_settings(owner)
     tag_wav, note = None, ""
     if plan["tag"]:
         bp = _brand_for_song(owner, version)
@@ -325,7 +377,7 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
                 + (f", tempo x{done['speed']:.2f}" if abs(done["speed"] - 1) > 0.005 else "")
                 + f", {done['gain_db']:+.1f} dB.")
     d_in, d_out = brand.card_seconds(settings, media.duration(tag_wav) if tag_wav else 0.0, settings["placement"],
-                                     plan["intro"], plan["outro"])
+                                     plan["intro"], plan["outro"], outro_min=settings["outro_seconds"])
     job.progress = 96.0
     job.message = "Rendering the logo cards..."
     intro, outro = _render_cards(settings, ui._logo(), owner.data.get("release_text") or "", w, h, info["fps"], d_in, d_out,
@@ -364,7 +416,7 @@ def _finish_snippet(owner: library.Song, video: Path, clip_seconds: float, versi
     """The shared ending for a rendered snippet: the song sinks under the end card (low-pass sweep with reverb and
     delay) and the producer tag plays on it, as in an Edit export. Returns a note; the file is replaced in place."""
     st = _brand_state()
-    settings = st["settings"]
+    settings = _sound_settings(owner)
     want_tag = bool(st["tag"]) and settings["placement"] in ("end", "both")
     if not (settings["outro_sweep"] or want_tag):
         return ""
