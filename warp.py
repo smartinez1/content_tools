@@ -26,12 +26,16 @@ def video_filter(ratio: float) -> str:
 
 def warp_timings(lines: list[dict], offset: float, ratio: float) -> list[dict]:
     """Lyric lines moved to output time: ``t -> (t + offset) / ratio`` (words too). The result is meant to
-    be used with a time offset of 0."""
+    be used with a time offset of 0, so it also does what ``lyrics_sync.shift_timings`` does for an offset:
+    nothing starts before 0 and lines that end up entirely before 0 (sung before the clip begins) are
+    dropped. Without that every earlier line would flash by in turn at the start of the clip."""
     def move(t) -> float:
-        return (float(t) + offset) / ratio
+        return max(0.0, (float(t) + offset) / ratio)
 
     out = []
     for ln in lines:
+        if (float(ln["end"]) + offset) / ratio <= 0:
+            continue
         item = {**ln, "start": move(ln["start"]), "end": move(ln["end"])}
         if isinstance(ln.get("words"), list):
             item["words"] = [{**w, "start": move(w["start"]), "end": move(w["end"])} for w in ln["words"]]

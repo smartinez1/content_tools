@@ -49,6 +49,26 @@ class TestWarpMaths(unittest.TestCase):
         self.assertEqual([(w["start"], w["end"]) for w in out[0]["words"]], [(1.5, 2.0), (2.0, 2.5)])
         self.assertEqual(lines[0]["start"], 2.0)  # the input is untouched
 
+    def test_lines_sung_before_the_clip_are_dropped_not_flashed(self):
+        """A clip that starts mid-song: lines before it must not pile up at 0 (they showed one after another)."""
+        lines = [{"text": f"l{i}", "start": 10.0 * i, "end": 10.0 * i + 4.0,
+                  "words": [{"text": "w", "start": 10.0 * i, "end": 10.0 * i + 4.0}]} for i in range(6)]
+        out = warp.warp_timings(lines, -23.0, 1.25)  # the clip starts 23 s into the song: l2 (20-24 s) is still sung
+        self.assertEqual([ln["text"] for ln in out], ["l2", "l3", "l4", "l5"])  # l0 and l1 are over
+        self.assertEqual(out[0]["start"], 0.0)  # began before the clip: clamped, never negative
+        self.assertAlmostEqual(out[0]["end"], (24.0 - 23.0) / 1.25)
+        self.assertTrue(all(ln["start"] >= 0 and ln["end"] > 0 for ln in out))
+        # through the real ASS builder: four lines, the later ones at their own time (not squeezed after the first)
+        import editor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "t.json"
+            f.write_text(__import__("json").dumps(lines))
+            text = editor.lyrics_ass(f, None, 30.0, time_offset=-23.0, ratio=1.25)
+        events = [ln for ln in text.splitlines() if ln.startswith("Dialogue")]
+        self.assertEqual(len(events), 4)
+        self.assertTrue(events[1].split(",")[1].startswith("0:00:05."))  # l3: (30 - 23) / 1.25 = 5.6 s, less the 0.15 lead-in
+
     def test_audio_args_pads_silence_when_the_song_starts_late(self):
         self.assertEqual(warp.audio_args("v.wav", 3.0, 10.0), (["-ss", "3.000", "-t", "10.000", "-i", "v.wav"], []))
         args, filters = warp.audio_args("v.wav", -1.5, 10.0)
