@@ -122,10 +122,10 @@ def reverse_swell(head: np.ndarray, sr: int = SR, source_seconds: float = 3.0, t
         return np.zeros((0, 2), np.float32)
     # it must swell: a curve from silence up to the clip's first moment (a few ms of fade avoids a click there)
     pre *= (np.linspace(0.0, 1.0, len(pre)) ** 1.5)[:, None].astype(np.float32)
-    fade = min(int(0.01 * sr), len(pre))
-    pre[-fade:] *= np.linspace(1.0, 0.0, fade)[:, None].astype(np.float32)
-    target = _rms(head[:int(0.5 * sr)]) * (10 ** (level_db / 20.0))
-    now = _rms(pre[len(pre) // 2:])
+    # it ends at the clip's first sample at the level the clip begins at (level_db against its first moments), so
+    # the swell runs straight into the song with no gap and no dip
+    target = _rms(head[:int(0.3 * sr)]) * (10 ** (level_db / 20.0))
+    now = _rms(pre[-int(0.3 * sr):])
     if now > 1e-9:
         pre *= target / now
     return pre.astype(np.float32)

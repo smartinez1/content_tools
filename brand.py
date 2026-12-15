@@ -443,8 +443,11 @@ def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, ou
         audio_fx.mix_at(y, a, at[id(intro)], g)
     a = sound_of(clip, lengths[pieces.index(clip)])
     g = np.ones(len(a), np.float32)
+    swelling = bool(intro) and settings["swell_seconds"] > 0
     if intro and nb:
-        g[:nb] = ramp_up
+        # with the swell the song starts at full level right where the swell ends (only a few ms against a click)
+        quick = min(nb, int(0.02 * sr))
+        g[:nb] = ramp_up if not swelling else np.concatenate([np.linspace(0.0, 1.0, quick, dtype=np.float32), np.ones(nb - quick, np.float32)])
     sweep = bool(outro) and settings["outro_sweep"] and tail is not None
     if sweep:
         body, last = a[:len(a) - nb], a[len(a) - nb:]

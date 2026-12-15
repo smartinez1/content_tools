@@ -79,7 +79,9 @@ class TestSwell(unittest.TestCase):
         self.assertLess(rms(pre[:quarter]), rms(pre[2 * quarter:3 * quarter]))  # it grows
         self.assertGreater(rms(pre[2 * quarter:3 * quarter]), 0.02)
         self.assertGreater(rms(pre[3 * quarter:]), rms(pre[2 * quarter:3 * quarter]))  # it crests at the clip's start
-        self.assertLess(float(np.abs(pre[-1]).max()), 0.01)  # without a click
+        # no dip before the song: the last moments are at the level the clip begins at (-4 dB by default)
+        want = rms(head[:int(0.3 * SR)]) * 10 ** (-4.0 / 20.0)
+        self.assertAlmostEqual(rms(pre[-int(0.3 * SR):]), want, delta=0.1 * want)
 
     def test_a_silent_clip_has_no_swell(self):
         self.assertEqual(len(audio_fx.reverse_swell(np.zeros((SR * 3, 2), np.float32))), 0)
