@@ -41,6 +41,17 @@ FIELDS: dict[str, dict] = {
     "title_spacing": _f("Letter spacing", -0.1, 0.5, 0.01, 0.0, "title", "In fractions of the text size"),
     "title_blur": _f("Softness (px)", 0.0, 12.0, 0.5, 0.0, "title", "Blurs the title before the effects, like a soft print"),
     "title_opacity": _f("Opacity", 0.0, 1.0, 0.02, 0.92, "title"),
+    "name_size": _f("Size (% of the cover)", 2.0, 40.0, 0.5, 6.0, "name"),
+    "name_x": _f("Position X", 0.0, 1.0, 0.01, 0.5, "name"),
+    "name_y": _f("Position Y", 0.0, 1.0, 0.01, 0.93, "name"),
+    "name_spacing": _f("Letter spacing", -0.1, 0.5, 0.01, 0.1, "name", "In fractions of the text size"),
+    "name_blur": _f("Softness (px)", 0.0, 12.0, 0.5, 0.0, "name", "Blurs the name before the effects, like a soft print"),
+    "name_opacity": _f("Opacity", 0.0, 1.0, 0.02, 0.92, "name"),
+    "logo_size": _f("Size (% of the width)", 5.0, 100.0, 1.0, 55.0, "logo"),
+    "logo_x": _f("Position X", 0.0, 1.0, 0.01, 0.5, "logo"),
+    "logo_y": _f("Position Y", 0.0, 1.0, 0.01, 0.1, "logo"),
+    "logo_opacity": _f("Opacity", 0.0, 1.0, 0.02, 1.0, "logo"),
+    "logo_cut": _f("Black cut", 0.0, 0.6, 0.01, 0.12, "logo", "Pushes the dark of the logo to pure black so it disappears"),
     "bass": _f("Bass", 0.0, 1.0, 0.02, 0.35, "levels", "Zoom bounce, fog pulse and colour-split pulse"),
     "mids": _f("Mids", 0.0, 1.0, 0.02, 0.0, "levels", "Glitch: horizontal slices shifted (0 = none)"),
     "highs": _f("Highs", 0.0, 1.0, 0.02, 0.4, "levels", "Extra grain on top of the base level"),
@@ -49,9 +60,12 @@ FIELDS: dict[str, dict] = {
 GROUPS = [
     {"id": "picture", "label": "Picture", "hint": "Zoom, framing, matte"},
     {"id": "title", "label": "Title", "hint": "Text drawn under the effects"},
+    {"id": "name", "label": "Project name", "hint": "A second line of text (the name of the project)"},
+    {"id": "logo", "label": "Logo", "hint": "The logo on top of the picture", "toggle": "logo_on"},
     {"id": "levels", "label": "Sound levels", "hint": "Stand in for the music: what the effects react to"},
 ]
-TEXT_DEFAULTS = {"title": "", "title_color": "#f0ece0", "bg": "#000000"}
+TEXT_DEFAULTS = {"title": "", "title_color": "#f0ece0", "name": "", "name_color": "#f0ece0", "bg": "#000000",
+                 "logo_on": False, "logo_path": "", "logo_screen": True}
 # effects a still can't use (they need time): left out of the UI
 EXCLUDED_FX_GROUPS = ("audio", "fps")
 
@@ -90,8 +104,13 @@ def normalise(data: dict | None) -> dict:
                 continue
             value = min(spec["max"], max(spec["min"], value))
             out[name] = int(round(value)) if name == "seed" else value
-    out["title"] = str(data.get("title", out["title"]))[:200]
-    for key in ("title_color", "bg"):
+    for key in ("title", "name"):
+        out[key] = str(data.get(key, out[key]))[:200]
+    for key in ("logo_on", "logo_screen"):
+        if key in data:
+            out[key] = bool(data[key])
+    out["logo_path"] = str(data.get("logo_path") or "")[:500]
+    for key in ("title_color", "name_color", "bg"):
         out[key] = "#%02x%02x%02x" % tuple(reversed(_hex_bgr(data.get(key), out[key])))
     try:
         out["size"] = int(min(4000, max(256, int(data.get("size", out["size"])))))
@@ -156,17 +175,19 @@ def _title_font(px: int):
         return ImageFont.load_default()
 
 
-def draw_title(frame: np.ndarray, s: dict) -> np.ndarray:
-    """The title laid on ``frame`` (BGR): bold Helvetica, letter-spaced, optionally soft, centred on (title_x, title_y)."""
-    text = (s.get("title") or "").strip("\n")
-    if not text.strip() or s["title_opacity"] <= 0:
+def draw_text(frame: np.ndarray, s: dict, prefix: str = "title") -> np.ndarray:
+    """A text layer laid on ``frame`` (BGR): bold Helvetica, letter-spaced, optionally soft, centred on its position.
+    ``prefix`` picks the layer: ``title`` or ``name`` (the name of the project)."""
+    text = (s.get(prefix) or "").strip("\n")
+    opacity = s[f"{prefix}_opacity"]
+    if not text.strip() or opacity <= 0:
         return frame
     from PIL import Image, ImageDraw
 
     size = frame.shape[0]
-    px = max(8, int(round(size * s["title_size"] / 100.0)))
+    px = max(8, int(round(size * s[f"{prefix}_size"] / 100.0)))
     font = _title_font(px)
-    gap = s["title_spacing"] * px
+    gap = s[f"{prefix}_spacing"] * px
     lines = text.split("\n")
     line_h = px * 1.12
     widths = []
@@ -174,19 +195,65 @@ def draw_title(frame: np.ndarray, s: dict) -> np.ndarray:
         widths.append(sum(font.getlength(ch) + gap for ch in line) - (gap if line else 0))
     layer = Image.new("L", (size, size), 0)
     draw = ImageDraw.Draw(layer)
-    top = s["title_y"] * size - line_h * len(lines) / 2
+    top = s[f"{prefix}_y"] * size - line_h * len(lines) / 2
     for i, line in enumerate(lines):
-        x = s["title_x"] * size - widths[i] / 2
+        x = s[f"{prefix}_x"] * size - widths[i] / 2
         for ch in line:
             draw.text((x, top + i * line_h), ch, font=font, fill=255)
             x += font.getlength(ch) + gap
     alpha = np.asarray(layer, np.float32) / 255.0
-    sigma = s["title_blur"] * size / PREVIEW_SIZE
+    sigma = s[f"{prefix}_blur"] * size / PREVIEW_SIZE
     if sigma > 0.2:
         alpha = cv2.GaussianBlur(alpha, (0, 0), sigmaX=sigma)
-    alpha = (alpha * s["title_opacity"])[..., None]
-    color = np.array(_hex_bgr(s["title_color"], "#f0ece0"), np.float32)
+    alpha = (alpha * opacity)[..., None]
+    color = np.array(_hex_bgr(s[f"{prefix}_color"], "#f0ece0"), np.float32)
     return np.clip(frame.astype(np.float32) * (1.0 - alpha) + color * alpha, 0, 255).astype(np.uint8)
+
+
+def draw_title(frame: np.ndarray, s: dict) -> np.ndarray:
+    return draw_text(frame, s, "title")
+
+
+def _trim_logo(img: np.ndarray) -> np.ndarray:
+    """The logo cut to what is visible (a wide black banner with the word on one side is centred on the word)."""
+    peak = img.max(axis=2)
+    top = float(peak.max())
+    if top <= 0.05:
+        return img
+    ys, xs = np.nonzero(peak > 0.35 * top)
+    if not len(ys):
+        return img
+    pad_y, pad_x = int(0.08 * (ys.max() - ys.min() + 1)), int(0.04 * (xs.max() - xs.min() + 1))
+    h, w = peak.shape
+    return img[max(0, ys.min() - pad_y):min(h, ys.max() + pad_y + 1), max(0, xs.min() - pad_x):min(w, xs.max() + pad_x + 1)]
+
+
+def draw_logo(frame: np.ndarray, logo: np.ndarray | None, s: dict) -> np.ndarray:
+    """The logo (BGR) on ``frame``. With ``logo_screen`` it is *screened* on: its black disappears and only the light
+    part (the word) stays, after the black cut has pushed the logo's dark noise to pure black."""
+    if not s["logo_on"] or logo is None or s["logo_opacity"] <= 0:
+        return frame
+    img = logo.astype(np.float32) / 255.0
+    cut = s["logo_cut"]
+    if s["logo_screen"]:
+        if cut > 0:
+            img = np.clip((img - cut) / (1.0 - cut), 0.0, 1.0)
+        img = _trim_logo(img)
+    size = frame.shape[0]
+    w = max(2, int(round(size * s["logo_size"] / 100.0)))
+    h = max(2, int(round(img.shape[0] * w / img.shape[1])))
+    img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA if w < img.shape[1] else cv2.INTER_CUBIC)
+    x0, y0 = int(round(s["logo_x"] * size - w / 2)), int(round(s["logo_y"] * size - h / 2))
+    xs, ys, xe, ye = max(x0, 0), max(y0, 0), min(x0 + w, size), min(y0 + h, size)
+    if xe <= xs or ye <= ys:
+        return frame
+    part = img[ys - y0:ye - y0, xs - x0:xe - x0]
+    base = frame[ys:ye, xs:xe].astype(np.float32) / 255.0
+    op = s["logo_opacity"]
+    out = 1.0 - (1.0 - base) * (1.0 - part * op) if s["logo_screen"] else base * (1.0 - op) + part * op
+    result = frame.copy()
+    result[ys:ye, xs:xe] = np.clip(out * 255.0, 0, 255).astype(np.uint8)
+    return result
 
 
 def effects_config(s: dict) -> AestheticConfig:
@@ -196,11 +263,13 @@ def effects_config(s: dict) -> AestheticConfig:
     return replace(cfg, framerate_decimate=False, glitch_probability=1.0, glitch_threshold=0.0, seed=int(s["seed"]))
 
 
-def render_cover(image: np.ndarray, settings: dict | None, size: int | None = None) -> np.ndarray:
-    """The finished cover (BGR, ``size`` x ``size``) from a loaded ``image`` and ``settings`` (any partial dict)."""
+def render_cover(image: np.ndarray, settings: dict | None, size: int | None = None,
+                 logo: np.ndarray | None = None) -> np.ndarray:
+    """The finished cover (BGR, ``size`` x ``size``) from a loaded ``image`` and ``settings`` (any partial dict).
+    ``logo`` is the loaded logo picture, used when the settings turn the logo on."""
     s = normalise(settings)
     size = int(size or s["size"])
-    frame = draw_title(_place(image, size, s), s)
+    frame = draw_text(draw_text(draw_logo(_place(image, size, s), logo, s), s, "title"), s, "name")
     cfg = effects_config(s)
     if not cfg.enabled:
         return frame

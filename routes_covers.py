@@ -53,7 +53,7 @@ def _source(value: str | None) -> Path:
 def _loaded(path: Path, background):
     key = (str(path), path.stat().st_mtime_ns, path.stat().st_size, background)
     if key not in _CACHE:
-        while len(_CACHE) >= 2:
+        while len(_CACHE) >= 3:
             _CACHE.pop(next(iter(_CACHE)))
         try:
             _CACHE[key] = covers.load_image(path, background)
@@ -72,9 +72,28 @@ def _export_dir(song_id: str | None) -> Path:
     return _root() / FALLBACK_EXPORT_DIR
 
 
+def _default_logo() -> Path | None:
+    logo = getattr(ui, "LOGO_FILE", None)
+    return Path(logo) if logo and Path(logo).is_file() else None
+
+
+def _logo_for(settings: dict):
+    """The loaded logo when the settings turn it on: the chosen picture, else the project's end-card logo."""
+    if not settings["logo_on"]:
+        return None
+    if settings["logo_path"]:
+        path = _source(settings["logo_path"])
+    else:
+        path = _default_logo()
+        if path is None:
+            raise HTTPException(status_code=404, detail="The project has no logo: pick a picture to use as the logo.")
+    return _loaded(path, (0, 0, 0))
+
+
 @router.get("/api/covers/schema")
 def covers_schema():
-    return covers.schema()
+    default = _default_logo()
+    return {**covers.schema(), "default_logo": _rel(default) if default and _root() in default.resolve().parents else None}
 
 
 @router.get("/api/covers/sources")
@@ -147,7 +166,7 @@ def covers_preview(payload: dict = Body(...)):
     settings = covers.normalise(payload.get("settings"))
     image = _loaded(src, covers._hex_bgr(settings["bg"], "#000000"))
     size = int(min(max(int(payload.get("size") or covers.PREVIEW_SIZE), 256), 1600))
-    frame = covers.render_cover(image, settings, size)
+    frame = covers.render_cover(image, settings, size, _logo_for(settings))
     return Response(covers.encode(frame, "jpg", 88), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
@@ -165,7 +184,7 @@ def covers_export(payload: dict = Body(...)):
     if out.exists():
         ui._trash(out)
     image = _loaded(src, covers._hex_bgr(settings["bg"], "#000000"))
-    frame = covers.render_cover(image, settings, settings["size"])
+    frame = covers.render_cover(image, settings, settings["size"], _logo_for(settings))
     scratch = out.with_name(f"{out.stem}.part{out.suffix}")
     try:
         scratch.write_bytes(covers.encode(frame, kind, 95))

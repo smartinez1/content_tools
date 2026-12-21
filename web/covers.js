@@ -17,6 +17,10 @@
   const own = {};            // own knob -> { input, value }
   const fxEls = {};          // effect knob -> { input, value }
   const fxToggles = {};      // effect toggle -> checkbox
+  const ownToggles = {};     // the cover's own switches (the logo) -> checkbox
+  let logoSelect = null;
+  let logoScreen = null;
+  let defaultLogo = null;
 
   const clone = (o) => JSON.parse(JSON.stringify(o));
   const decimals = (step) => (String(step).includes(".") ? String(step).split(".")[1].length : 0);
@@ -137,18 +141,47 @@
     schema.groups.forEach((group, i) => {
       const names = Object.keys(schema.fields).filter((n) => schema.fields[n].group === group.id);
       const c = card({
-        title: group.label, hint: group.hint,
-        onReset: () => { names.forEach((n) => { state[n] = schema.defaults[n]; own[n].set(state[n]); }); schedule(0); },
+        title: group.label, hint: group.hint, toggle: !!group.toggle,
+        onReset: () => {
+          names.forEach((n) => { state[n] = schema.defaults[n]; own[n].set(state[n]); });
+          if (group.id === "logo") { state.logo_path = ""; state.logo_screen = true; fillLogoControls(); }
+          schedule(0);
+        },
       });
+      if (group.toggle) {
+        ownToggles[group.toggle] = c.toggle;
+        c.toggle.addEventListener("change", () => { state[group.toggle] = c.toggle.checked; schedule(0); });
+      }
+      if (group.id === "logo") {
+        logoSelect = el("select", { className: "full-select", title: "The picture used as the logo" });
+        logoSelect.addEventListener("change", () => { state.logo_path = logoSelect.value; schedule(0); });
+        const screen = el("input", { type: "checkbox" });
+        logoScreen = screen;
+        screen.addEventListener("change", () => { state.logo_screen = screen.checked; schedule(0); });
+        c.body.append(logoSelect, el("label", { className: "switch-label", title: "Black disappears and only the light part stays" }, screen, " Hide the black (screen)"));
+      }
       names.forEach((name) => {
         const spec = { ...schema.fields[name], kind: name === "seed" ? "int" : "float" };
-        const s = slider(spec, state[name], (v) => { state[name] = v; });
-        own[name] = { set: s.set };
-        c.body.appendChild(s.row);
+        const s2 = slider(spec, state[name], (v) => { state[name] = v; });
+        own[name] = { set: s2.set };
+        c.body.appendChild(s2.row);
       });
       els.own.appendChild(c.box);
       if (i < 2) c.open();
     });
+    fillLogoControls();
+  }
+
+  // the logo picker lists the project logo first, then every picture
+  function fillLogoControls() {
+    if (!logoSelect) return;
+    const first = el("option", { value: "", textContent: defaultLogo ? `Project logo (${defaultLogo.split("/").pop()})` : "Project logo (none found)" });
+    logoSelect.replaceChildren(first, ...sources.map((s) => el("option", { value: s.path, textContent: s.path })));
+    if (state.logo_path && !sources.some((s) => s.path === state.logo_path)) {
+      logoSelect.append(el("option", { value: state.logo_path, textContent: state.logo_path }));
+    }
+    logoSelect.value = state.logo_path || "";
+    if (logoScreen) logoScreen.checked = !!state.logo_screen;
   }
 
   function buildFx() {
@@ -183,6 +216,10 @@
     Object.entries(own).forEach(([n, o]) => o.set(state[n]));
     Object.entries(fxEls).forEach(([n, o]) => o.set(state.fx[n]));
     Object.entries(fxToggles).forEach(([n, box]) => { box.checked = !!state.fx[n]; });
+    Object.entries(ownToggles).forEach(([n, box]) => { box.checked = !!state[n]; });
+    fillLogoControls();
+    els.project.value = state.name || "";
+    els.projectColor.value = state.name_color;
     els.fxOn.checked = !!state.fx.enabled;
     els.title.value = state.title || "";
     els.titleColor.value = state.title_color;
@@ -194,8 +231,11 @@
     els.presets.replaceChildren(...schema.presets.map((p) => {
       const b = el("button", { type: "button", className: "chip", textContent: p.label, title: p.hint || "" });
       b.addEventListener("click", () => {
-        const keep = { title: state.title, title_color: state.title_color, size: state.size };
-        state = merged({ ...p.settings, ...keep, title: state.title });
+        const keep = {
+          title: state.title, title_color: state.title_color, name: state.name, name_color: state.name_color,
+          logo_on: state.logo_on, logo_path: state.logo_path, logo_screen: state.logo_screen, size: state.size,
+        };
+        state = merged({ ...p.settings, ...keep });
         sync();
         els.presetNote.textContent = p.hint || "";
         schedule(0);
@@ -232,6 +272,7 @@
       t.addEventListener("click", () => open(s.path));
       return t;
     }));
+    fillLogoControls();
   }
 
   function markActive() {
@@ -319,13 +360,15 @@
     els.btnPick.addEventListener("click", () => els.file.click());
     els.file.addEventListener("change", () => { if (els.file.files[0]) upload(els.file.files[0]); els.file.value = ""; });
     els.btnRefresh.addEventListener("click", loadSources);
+    els.project.addEventListener("input", () => { state.name = els.project.value; schedule(); });
+    els.projectColor.addEventListener("input", () => { state.name_color = els.projectColor.value; schedule(); });
     els.title.addEventListener("input", () => { state.title = els.title.value; schedule(); });
     els.titleColor.addEventListener("input", () => { state.title_color = els.titleColor.value; schedule(); });
     els.bg.addEventListener("input", () => { state.bg = els.bg.value; schedule(); });
     els.fxOn.addEventListener("change", () => { state.fx.enabled = els.fxOn.checked; schedule(0); });
     els.size.addEventListener("change", () => { state.size = Number(els.size.value); remember(); });
     els.btnReset.addEventListener("click", () => {
-      const keep = { title: state.title, size: state.size };
+      const keep = { title: state.title, name: state.name, size: state.size };
       state = merged(keep);
       sync();
       els.presetNote.textContent = "";
@@ -349,14 +392,15 @@
       started = false;
       return;
     }
+    defaultLogo = schema.default_logo || null;
     const last = restore();
+    await loadSources();
     buildOwn();
     buildFx();
     buildPresets();
     buildSizes();
     sync();
     whereNote();
-    await loadSources();
     if (last && sources.some((s) => s.path === last)) {
       picture = last;
       markActive();
@@ -368,7 +412,7 @@
     const ids = {
       stage: "coverStage", img: "coverImg", empty: "coverEmpty", busy: "coverBusy", info: "coverInfo", grid: "coverGrid",
       btnPick: "btnCoverPick", file: "coverFile", btnRefresh: "btnCoverRefresh", btnHold: "btnCoverHold",
-      presets: "coverPresets", presetNote: "coverPresetNote", title: "coverTitle", titleColor: "coverTitleColor", bg: "coverBg",
+      presets: "coverPresets", presetNote: "coverPresetNote", title: "coverTitle", project: "coverProject", projectColor: "coverProjectColor", titleColor: "coverTitleColor", bg: "coverBg",
       own: "coverOwn", fx: "coverFx", fxOn: "coverFxOn", btnReset: "btnCoverReset", name: "coverName", size: "coverSize",
       format: "coverFormat", where: "coverWhere", btnExport: "btnCoverExport", exportMsg: "coverExportMsg",
     };

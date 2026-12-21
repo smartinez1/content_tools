@@ -22,7 +22,7 @@ Modern media toolkit for lyrics alignment, karaoke captions burn-in, typography 
   - 10-second exact preview render with audio-reactive FX.
   - Full video exports: both Lo-Fi audio-reactive and clean fast versions.
   - Live progress monitoring and job cancellation.
-- **Covers tab**: drag a picture in and edit it into a single / album cover with the same Lo-Fi effects as the videos: sliders for every effect, zoom and framing, a black matte, a title that takes the colour split and grain, and starting looks taken from earlier covers. The preview is rendered live; saving writes a PNG or JPEG (up to 3000 px) to `songs/<song>/exports/covers/` with its settings beside it, so it can be opened and tweaked again.
+- **Covers tab**: drag a picture in and edit it into a single / album cover with the same Lo-Fi effects as the videos: sliders for every effect, zoom and framing, a black matte, the project logo on top, a title and the project name (all of which take the colour split and grain), and starting looks taken from earlier covers. The preview is rendered live; saving writes a PNG or JPEG (up to 3000 px) to `songs/<song>/exports/covers/` with its settings beside it, so it can be opened and tweaked again.
 - **CLI Utilities**:
   - `lyrics_sync.py`: Fast CLI for batch alignment, styling, and rendering.
   - `video_fx.py`: Audio-reactive video post-processing engine.

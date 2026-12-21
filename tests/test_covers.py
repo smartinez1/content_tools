@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -102,6 +103,46 @@ class TestEngine(unittest.TestCase):
         for off in ({"title": "  "}, {"title": "abc", "title_opacity": 0.0}):
             self.assertEqual(int(covers.render_cover(np.zeros((100, 100, 3), np.uint8), {**PLAIN, **off}, 200).sum()), 0)
 
+    def test_name_is_a_second_text_layer_with_its_own_place_and_colour(self):
+        black = np.zeros((100, 100, 3), np.uint8)
+        s = {**PLAIN, "title": "", "name": "cerca", "name_y": 0.9, "name_color": "#00ff00", "name_size": 10, "name_opacity": 1.0}
+        out = covers.render_cover(black, s, 300)
+        ys, _ = np.nonzero(out.sum(axis=2) > 0)
+        self.assertGreater(len(ys), 50)
+        self.assertGreater(ys.mean(), 300 * 0.8)
+        self.assertGreater(int(out[..., 1].sum()), 10 * int(out[..., 2].sum()))  # green
+        both = covers.render_cover(black, {**s, "title": "abc", "title_y": 0.1, "title_opacity": 1.0}, 300)
+        ys, _ = np.nonzero(both.sum(axis=2) > 0)
+        self.assertLess(ys.min(), 300 * 0.2)   # the title is up there too
+        self.assertGreater(ys.max(), 300 * 0.8)
+
+    def test_logo_is_screened_on_so_its_black_disappears_and_it_stays_centred_on_the_word(self):
+        logo = np.zeros((100, 400, 3), np.uint8)
+        logo[:] = 6                                   # a dark, noisy banner
+        logo[40:60, 300:380] = 255                    # the word, on the right
+        base = np.full((100, 100, 3), 90, np.uint8)
+        off = covers.render_cover(base, PLAIN, 200)
+        on = covers.render_cover(base, {**PLAIN, "logo_on": True, "logo_size": 50, "logo_x": 0.5, "logo_y": 0.5}, 200, logo)
+        np.testing.assert_array_equal(covers.render_cover(base, {**PLAIN, "logo_on": True}, 200, None), off)  # no logo loaded
+        changed = (np.abs(on.astype(int) - off.astype(int)).sum(axis=2) > 30)
+        ys, xs = np.nonzero(changed)
+        self.assertGreater(len(ys), 100)
+        self.assertLess(abs(xs.mean() - 100), 8)      # the word is centred, not the banner
+        self.assertLess(abs(ys.mean() - 100), 8)
+        self.assertEqual(tuple(on[2, 2]), tuple(off[2, 2]))  # the banner's black left the picture alone
+        # normal blend keeps the banner; opacity 0 or the switch off leave the picture alone
+        normal = covers.render_cover(base, {**PLAIN, "logo_on": True, "logo_screen": False, "logo_size": 50}, 200, logo)
+        self.assertGreater(float(np.abs(normal.astype(int) - off).mean()), 5.0)
+        for off_case in ({"logo_on": False}, {"logo_on": True, "logo_opacity": 0.0}):
+            np.testing.assert_array_equal(covers.render_cover(base, {**PLAIN, **off_case}, 200, logo), off)
+
+    def test_logo_off_the_edge_does_not_break(self):
+        logo = np.full((40, 80, 3), 255, np.uint8)
+        out = covers.render_cover(self.image, {**PLAIN, "logo_on": True, "logo_x": 1.0, "logo_y": 0.0, "logo_size": 80}, 200, logo)
+        self.assertEqual(out.shape, (200, 200, 3))
+        far = covers.render_cover(self.image, {**PLAIN, "logo_on": True, "logo_x": 5.0}, 200, logo)  # clamped to the picture
+        self.assertEqual(far.shape, (200, 200, 3))
+
     def test_mids_drive_the_glitch(self):
         calm = covers.render_cover(self.image, {"fx": {"fuzzed_glitch": True, "crt_scanlines": False, "iso_noise": False,
                                                        "fogged_glass_vignette": False, "chromatic_aberration": False,
@@ -173,6 +214,28 @@ class TestApi(unittest.TestCase):
         thumb = self.client.get("/api/covers/image", params={"path": "other_pics/cover one.jpg", "thumb": 100})
         small = cv2.imdecode(np.frombuffer(thumb.content, np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(max(small.shape[:2]), 100)
+
+    def test_logo_comes_from_the_project_logo_or_a_chosen_picture(self):
+        logo = self.root / "gemini_gens" / "logo.png"
+        logo.parent.mkdir()
+        img = np.zeros((60, 240, 3), np.uint8)
+        img[20:40, 150:230] = 255
+        cv2.imwrite(str(logo), img)
+        post = lambda settings: self.client.post("/api/covers/preview", json={  # noqa: E731
+            "path": "other_pics/cover one.jpg", "settings": settings, "size": 300})
+        decode = lambda res: cv2.imdecode(np.frombuffer(res.content, np.uint8), cv2.IMREAD_COLOR)  # noqa: E731
+        plain = decode(post({"fx": {"enabled": False}}))
+        # the test project has no logo configured: asking for it says so
+        miss = post({"fx": {"enabled": False}, "logo_on": True})
+        self.assertEqual(miss.status_code, 404)
+        with mock.patch.object(lyrics_sync_ui, "LOGO_FILE", logo):
+            self.assertEqual(self.client.get("/api/covers/schema").json()["default_logo"], "gemini_gens/logo.png")
+            with_logo = decode(post({"fx": {"enabled": False}, "logo_on": True, "logo_y": 0.5}))
+        self.assertGreater(float(np.abs(with_logo.astype(int) - plain).mean()), 2.0)
+        # a picture of the project can be the logo instead; one outside it cannot
+        chosen = post({"fx": {"enabled": False}, "logo_on": True, "logo_path": "gemini_gens/logo.png", "logo_y": 0.5})
+        np.testing.assert_array_equal(decode(chosen), with_logo)
+        self.assertEqual(post({"logo_on": True, "logo_path": "../x.png"}).status_code, 400)
 
     def test_pictures_must_exist_inside_the_project(self):
         post = lambda path: self.client.post("/api/covers/preview", json={"path": path}).status_code  # noqa: E731
