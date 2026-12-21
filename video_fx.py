@@ -638,8 +638,10 @@ def build_fx_context(
     height: int,
     width: int,
     rng: np.random.Generator | None = None,
+    pool: int = _NOISE_POOL,
 ) -> FxContext:
-    """Precompute everything that does not change from frame to frame."""
+    """Precompute everything that does not change from frame to frame. ``pool`` is how many noise tiles are drawn
+    (a single still needs only one, which matters at cover size)."""
     # Only frames above 1080 px are scaled up; smaller ones (previews, tests) keep the knob values.
     cfg = scale_fx_pixels(cfg, max(1.0, min(height, width) / 1080.0))
     if rng is None:
@@ -661,10 +663,10 @@ def build_fx_context(
         size = max(1, cfg.noise_size)
         pad_h, pad_w = height + _NOISE_PAD, width + _NOISE_PAD
         if size == 1:
-            noise_pool = rng.standard_normal((_NOISE_POOL, pad_h, pad_w), dtype=np.float32)
+            noise_pool = rng.standard_normal((pool, pad_h, pad_w), dtype=np.float32)
         else:  # chunky grain: draw at lower resolution, then repeat pixels
             small = rng.standard_normal(
-                (_NOISE_POOL, -(-pad_h // size), -(-pad_w // size)), dtype=np.float32
+                (pool, -(-pad_h // size), -(-pad_w // size)), dtype=np.float32
             )
             noise_pool = np.ascontiguousarray(
                 np.repeat(np.repeat(small, size, axis=1), size, axis=2)[:, :pad_h, :pad_w]
@@ -737,7 +739,7 @@ def apply_fx_frame(
         # but base grain now scales with the slider so 0 really means "no base grain".
         base = _NOISE_BASE_SIGMA * cfg.noise_strength / _NOISE_DEFAULT_STRENGTH
         sigma = cfg.noise_gain * (base + 26.0 * high * cfg.noise_audio)
-        k = int(ctx.rng.integers(0, _NOISE_POOL))
+        k = int(ctx.rng.integers(0, len(ctx.noise_pool)))
         oy = int(ctx.rng.integers(0, _NOISE_PAD + 1))
         ox = int(ctx.rng.integers(0, _NOISE_PAD + 1))
         tile = ctx.noise_pool[k, oy:oy + ctx.height, ox:ox + ctx.width, np.newaxis]

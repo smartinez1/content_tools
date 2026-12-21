@@ -986,3 +986,24 @@ body.is-edit-video .lyric-only, body.is-edit-video #btnRealign { display: none !
 .analysis-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--text-muted); }
 .analysis-row .text-input { width: auto; }
 .analysis-bpm { width: 72px !important; }
+
+/* ---- Covers ---- */
+.cover-stage { aspect-ratio: 1 / 1; max-width: min(100%, calc(100vh - 330px)); align-self: center; width: 100%; }
+.cover-stage img { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; }
+.cover-stage[hidden], .cover-stage img[hidden], .cover-busy[hidden] { display: none; }
+.cover-stage.over { outline: 2px dashed var(--accent-primary); outline-offset: -6px; }
+.cover-stage .placeholder-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; }
+.cover-busy { position: absolute; top: 8px; right: 8px; font-size: 11px; padding: 3px 8px; border-radius: 10px; background: rgba(0, 0, 0, 0.6); color: var(--text-muted); }
+.cover-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.cover-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; padding: 8px; max-height: 260px; overflow-y: auto; }
+.cover-grid.over { outline: 2px dashed var(--accent-primary); outline-offset: -4px; }
+.cover-thumb { display: flex; flex-direction: column; gap: 4px; padding: 4px; background: var(--bg-dark); border: 1px solid var(--border-color);
+  border-radius: 6px; cursor: pointer; color: var(--text-muted); font-size: 10px; text-align: left; }
+.cover-thumb img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 4px; background: #000; }
+.cover-thumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cover-thumb:hover, .cover-thumb.on { border-color: var(--accent-primary); color: var(--text-main); }
+.cover-colors { display: flex; gap: 14px; margin: 8px 0; font-size: 11px; color: var(--text-muted); }
+.cover-colors input[type="color"] { vertical-align: middle; width: 34px; height: 22px; padding: 0; border: 1px solid var(--border-color); background: none; }
+.cover-export-row { display: flex; gap: 8px; margin: 8px 0; }
+.covers-layout .control-panel { overflow-y: auto; }
+.covers-layout [hidden] { display: none !important; }

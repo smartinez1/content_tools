@@ -23,6 +23,7 @@
       <button class="tab-btn" data-tab="snippets" role="tab">Snippets</button>
       <button class="tab-btn" data-tab="stitch" role="tab">Stitch</button>
       <button class="tab-btn" data-tab="edit" role="tab">Edit</button>
+      <button class="tab-btn" data-tab="covers" role="tab">Covers</button>
     </nav>
     <div class="song-bar" id="studioSongBar">
       <div class="fmt-switch" id="formatSwitch" role="group" aria-label="Output format" hidden></div>
@@ -797,6 +798,65 @@
     </aside>
   </main>
 
+  <!-- Covers: still images (single / album art) with the Lo-Fi effects -->
+  <main class="studio-layout snippet-layout covers-layout" id="coversLayout" data-tab-layout="covers" hidden>
+    <section class="stage-pane">
+      <div class="video-container snip-stage cover-stage" id="coverStage" tabindex="0">
+        <img id="coverImg" alt="Cover preview" hidden>
+        <div id="coverEmpty" class="placeholder-msg">Drop a picture here, or pick one below.</div>
+        <div id="coverBusy" class="cover-busy" hidden>Rendering...</div>
+      </div>
+      <div class="cover-bar">
+        <button id="btnCoverHold" class="btn-secondary" type="button" title="Hold to see the picture without the effects">Hold: original</button>
+        <button id="btnCoverPick" class="btn-secondary" type="button">Choose a picture</button>
+        <input type="file" id="coverFile" accept="image/*" hidden>
+        <span class="lines-meta" id="coverInfo">No picture yet.</span>
+      </div>
+      <div class="lines-card">
+        <div class="lines-card-header"><h3>Pictures</h3>
+          <button id="btnCoverRefresh" class="btn-tiny" type="button">Refresh</button></div>
+        <p class="fx-note songs-pad">Pictures from <code>other_pics/</code>, <code>pics/</code>, <code>gemini_gens/</code>, the inbox and the covers already exported. Dropped pictures are kept in <code>other_pics/</code>.</p>
+        <div id="coverGrid" class="cover-grid"><div class="placeholder-msg">Loading...</div></div>
+      </div>
+    </section>
+
+    <aside class="control-panel">
+      <div class="panel-section">
+        <div class="section-title"><span>Starting look</span></div>
+        <div id="coverPresets" class="chip-row"></div>
+        <p class="fx-note" id="coverPresetNote"></p>
+      </div>
+      <div class="panel-section">
+        <div class="section-title"><span>Cover</span></div>
+        <label class="fx-note" for="coverTitle">Title (new line = new row)</label>
+        <textarea id="coverTitle" class="text-input" rows="2" spellcheck="false" placeholder="erials"></textarea>
+        <div class="cover-colors">
+          <label>Title colour <input type="color" id="coverTitleColor" value="#f0ece0"></label>
+          <label>Matte colour <input type="color" id="coverBg" value="#000000"></label>
+        </div>
+        <div id="coverOwn" class="fx-controls"></div>
+      </div>
+      <div class="panel-section">
+        <div class="section-title"><span>Effects</span>
+          <label class="switch-label"><input type="checkbox" id="coverFxOn" checked> On</label></div>
+        <div id="coverFx" class="fx-controls"></div>
+        <button id="btnCoverReset" class="btn-secondary" type="button">Reset everything</button>
+      </div>
+      <div class="panel-section action-section">
+        <div class="section-title"><span>Export</span></div>
+        <label class="fx-note" for="coverName">File name</label>
+        <input type="text" id="coverName" class="text-input" spellcheck="false" placeholder="my cover">
+        <div class="cover-export-row">
+          <select id="coverSize" class="full-select" title="Side of the square"></select>
+          <select id="coverFormat" class="full-select"><option value="png">PNG</option><option value="jpg">JPEG</option></select>
+        </div>
+        <p class="fx-note" id="coverWhere"></p>
+        <div class="action-buttons-column"><button id="btnCoverExport" class="btn-primary" type="button">&#128190; Save the cover</button></div>
+        <p class="job-message" id="coverExportMsg"></p>
+      </div>
+    </aside>
+  </main>
+
   <!-- Edit: quick edits of screen recordings (trim, 9:16 crop, sound) -->
   <main class="studio-layout snippet-layout edit-layout" id="editLayout" data-tab-layout="edit" hidden>
     <section class="stage-pane">
@@ -1016,5 +1076,6 @@
   <script src="/static/songs.js"></script>
   <script src="/static/drive.js"></script>
   <script src="/static/songfx.js"></script>
+  <script src="/static/covers.js"></script>
 </body>
 </html>

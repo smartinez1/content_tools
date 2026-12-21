@@ -40,7 +40,7 @@ content-tools-ui = "lyrics_sync_ui:main"
 content-tools-sync = "drive_sync:main"
 
 [tool.setuptools]
-py-modules = ["audio_analysis", "audio_fx", "brand", "drive_sync", "editor", "library", "media", "migrate_library", "lyrics_sync", "lyrics_sync_ui", "mov_to_mp4", "routes_brand", "routes_drive", "routes_edit", "routes_library", "routes_snippets", "routes_stitch", "snippets", "stitch_segments", "video_fx", "warp"]
+py-modules = ["audio_analysis", "audio_fx", "brand", "covers", "drive_sync", "editor", "library", "media", "migrate_library", "lyrics_sync", "lyrics_sync_ui", "mov_to_mp4", "routes_brand", "routes_covers", "routes_drive", "routes_edit", "routes_library", "routes_snippets", "routes_stitch", "snippets", "stitch_segments", "video_fx", "warp"]
 
 [tool.ruff]
 line-length = 100
