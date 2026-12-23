@@ -199,6 +199,23 @@ class TestVideoApi(unittest.TestCase):
         rows = self.client.get("/api/snippet-sources", params={"all": "true"}).json()["songs"]
         self.assertEqual([(r["video"], r["format"]) for r in rows], [("mobile-b", "mobile")])
 
+    def test_job_list_has_only_running_renders(self):
+        def mk(kind, status):
+            job = lyrics_sync_ui.Job(kind, "song")
+            job.status = status
+            return job
+
+        jobs = [mk("render", "running"), mk("preview", "queued"), mk("render", "completed"), mk("video-prepare", "running")]
+        for j in jobs:
+            lyrics_sync_ui.jobs[j.id] = j
+        try:
+            got = self.client.get("/api/jobs").json()["jobs"]
+            self.assertEqual({g["id"] for g in got}, {jobs[0].id, jobs[1].id})
+            self.assertEqual(self.client.get(f"/api/jobs/{jobs[2].id}").json()["status"], "completed")
+        finally:
+            for j in jobs:
+                lyrics_sync_ui.jobs.pop(j.id, None)
+
     def test_edit_videos_are_framed_in_the_edit_tab_not_rendered_like_lyric_videos(self):
         make_video(self.song.footage_dir / "rec.mp4", "192x108")
         r = self.client.put("/api/edit-settings", json={"song": "song", "path": "footage/rec.mp4",

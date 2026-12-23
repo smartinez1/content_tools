@@ -831,23 +831,25 @@ class Job:
         self.cancel_requested = False
 
 
+def _job_json(j: "Job") -> dict:
+    return {"id": j.id, "type": j.type, "song_name": j.song_name, "status": j.status, "progress": j.progress,
+            "message": j.message, "output_url": j.output_url, "error": j.error, "result": j.result}
+
+
+@app.get("/api/jobs")
+def list_active_jobs():
+    """Renders, previews and alignments still queued or running, so a reloaded page can show them again."""
+    with jobs_lock:
+        return {"jobs": [_job_json(j) for j in jobs.values()
+                         if j.status in ("queued", "running") and j.type in ("align", "preview", "render")]}
+
+
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str):
     with jobs_lock:
         if job_id not in jobs:
             raise HTTPException(status_code=404, detail="Job not found")
-        j = jobs[job_id]
-        return {
-            "id": j.id,
-            "type": j.type,
-            "song_name": j.song_name,
-            "status": j.status,
-            "progress": j.progress,
-            "message": j.message,
-            "output_url": j.output_url,
-            "error": j.error,
-            "result": j.result,
-        }
+        return _job_json(jobs[job_id])
 
 
 @app.post("/api/jobs/{job_id}/cancel")

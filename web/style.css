@@ -578,6 +578,7 @@ body {
 }
 
 /* Job Card */
+.job-list { max-height: 60vh; overflow-y: auto; }
 .job-card {
   margin-top: 12px;
   background-color: #12151d;

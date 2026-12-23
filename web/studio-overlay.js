@@ -480,8 +480,8 @@ function setupEventListeners() {
     }
     dirtySong = null; // discard unsaved edits; they would be overwritten anyway
     clearTimeout(saveTimer);
-    startJob("/api/align", { song_name: currentSong, format: FORMAT.id, video: currentVideo || undefined }, "Whisper Alignment", () => {
-      selectSong(currentSong);
+    startJob("/api/align", { song_name: currentSong, format: FORMAT.id, video: currentVideo || undefined }, "Whisper Alignment", (job) => {
+      if (job.song_name === currentSong) selectSong(currentSong);
     });
   });
 
@@ -514,7 +514,7 @@ function setupEventListeners() {
       },
       "10-Second Lo-Fi Preview",
       (job) => {
-        if (job.output_url) {
+        if (job.output_url && job.song_name === currentSong) {
           // Show the result in its own player; mainVideo stays on the source so the
           // timeline, line list and the next preview's start time remain song-relative.
           previewVideo.src = job.output_url;
@@ -542,9 +542,7 @@ function setupEventListeners() {
         safe_area: safePayload(),
       },
       "Full Lo-Fi Emo-Trap Render",
-      () => {
-        alert("Render completed! Video saved to sm_content/");
-      }
+      null
     );
   });
 
@@ -563,17 +561,10 @@ function setupEventListeners() {
         safe_area: safePayload(),
       },
       "Full Clean Video Render",
-      () => {
-        alert("Clean render completed! Video saved to sm_content/");
-      }
+      null
     );
   });
 
-  btnCancelJob.addEventListener("click", async () => {
-    if (activeJobId) {
-      await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
-    }
-  });
 }
 
 function applyStyle(st) {
@@ -614,7 +605,97 @@ function applyStyle(st) {
   updateOverlay();
 }
 
+// Every render / preview / alignment gets its own row in the job list with its own progress and Cancel, so several
+// can run at once (the server runs two) and none disappears when another starts or the song changes.
+const JOB_LABEL = { align: "Whisper alignment", preview: "10-second preview", render: "Render" };
+const trackedJobs = new Map(); // job id -> { row, timer, key }
+
+function addJobRow(jobId, title) {
+  const row = document.createElement("div");
+  row.className = "job-card";
+  row.innerHTML =
+    '<div class="job-card-header"><span class="job-title"></span><span>' +
+    '<button class="btn-tiny btn-danger" type="button">Cancel</button></span></div>' +
+    '<div class="progress-bar-container"><div class="progress-bar-fill" style="width: 5%;"></div></div>' +
+    '<p class="job-message">Queued...</p><div class="job-links"></div>';
+  row.querySelector(".job-title").textContent = title;
+  const cancel = row.querySelector("button");
+  cancel.addEventListener("click", () => fetch(`/api/jobs/${jobId}/cancel`, { method: "POST" }).catch(() => {}));
+  jobCard.append(row);
+  jobCard.style.display = "block";
+  return {
+    row,
+    cancel,
+    bar: row.querySelector(".progress-bar-fill"),
+    msg: row.querySelector(".job-message"),
+    links: row.querySelector(".job-links"),
+  };
+}
+
+function finishJobRow(ui, text, bad) {
+  ui.msg.textContent = text;
+  ui.msg.style.color = bad ? "var(--accent-danger)" : "";
+  ui.cancel.textContent = "✕";
+  ui.cancel.title = "Remove this line";
+  ui.cancel.replaceWith(ui.cancel.cloneNode(true)); // drop the cancel handler
+  ui.row.querySelector("button").addEventListener("click", () => {
+    ui.row.remove();
+    if (!jobCard.children.length) jobCard.style.display = "none";
+  });
+}
+
+function trackJob(jobId, title, onComplete, key) {
+  if (trackedJobs.has(jobId)) return;
+  const ui = addJobRow(jobId, title);
+  const entry = { ui, key };
+  trackedJobs.set(jobId, entry);
+  let failedPolls = 0;
+  let polling = false;
+  const stop = () => { clearInterval(entry.timer); trackedJobs.delete(jobId); };
+  entry.timer = setInterval(async () => {
+    if (polling) return; // don't overlap requests
+    polling = true;
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      failedPolls = 0;
+      const job = await res.json();
+      ui.bar.style.width = `${Math.min(100, Math.max(5, job.progress))}%`;
+      ui.msg.textContent = job.message;
+      if (job.status === "completed") {
+        stop();
+        document.dispatchEvent(new CustomEvent("ct:exports")); // a new render: Snippets can cut from it
+        finishJobRow(ui, "Done!");
+        ui.bar.style.width = "100%";
+        if (job.output_url) {
+          const link = document.createElement("a");
+          link.href = job.output_url;
+          link.target = "_blank";
+          link.textContent = job.type === "preview" ? "Play" : "Download video";
+          ui.links.append(link);
+        }
+        if (onComplete) onComplete(job);
+      } else if (job.status === "failed" || job.status === "cancelled") {
+        stop();
+        finishJobRow(ui, job.error || "Job stopped.", true);
+      }
+    } catch (err) {
+      // Server restarted / job id lost: give up instead of polling forever.
+      if (++failedPolls >= 5) {
+        stop();
+        finishJobRow(ui, `Lost contact with the job (${err.message}).`, true);
+      }
+    } finally {
+      polling = false;
+    }
+  }, 800);
+}
+
 async function startJob(url, payload, title, onComplete) {
+  const key = `${url}|${payload.song_name}|${payload.video || ""}|${payload.lofi_mode}`;
+  if ([...trackedJobs.values()].some((e) => e.key === key)) {
+    return alert("That is already running; its progress is in the list on the right.");
+  }
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -623,65 +704,20 @@ async function startJob(url, payload, title, onComplete) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Failed to start job");
-
-    activeJobId = data.job_id;
-    jobCard.style.display = "block";
-    jobTitle.textContent = title;
-    jobProgressBar.style.width = "5%";
-    jobMessage.textContent = "Queued...";
-    jobMessage.style.color = "";
-    jobOutputLinks.innerHTML = "";
-    setJobButtonsDisabled(true);
-
-    if (activeJobPollInterval) clearInterval(activeJobPollInterval);
-    const jobId = activeJobId;
-    let failedPolls = 0;
-    let polling = false;
-    const stopPolling = () => {
-      clearInterval(activeJobPollInterval);
-      activeJobPollInterval = null;
-      setJobButtonsDisabled(false);
-    };
-    activeJobPollInterval = setInterval(async () => {
-      if (polling) return; // don't overlap requests
-      polling = true;
-      try {
-        const jRes = await fetch(`/api/jobs/${jobId}`);
-        if (!jRes.ok) throw new Error(`HTTP ${jRes.status}`);
-        failedPolls = 0;
-        const job = await jRes.json();
-
-        jobProgressBar.style.width = `${Math.min(100, Math.max(5, job.progress))}%`;
-        jobMessage.textContent = job.message;
-
-        if (job.status === "completed") {
-          document.dispatchEvent(new CustomEvent("ct:exports")); // a new render: Snippets can cut from it
-          stopPolling();
-          jobMessage.textContent = "Done!";
-          if (job.output_url) {
-            jobOutputLinks.innerHTML = `<a href="${job.output_url}" target="_blank">Download Video</a>`;
-          }
-          if (onComplete) onComplete(job);
-        } else if (job.status === "failed" || job.status === "cancelled") {
-          stopPolling();
-          jobMessage.textContent = job.error || "Job stopped.";
-          jobMessage.style.color = "var(--accent-danger)";
-        }
-      } catch (err) {
-        // Server restarted / job id lost: give up instead of polling forever.
-        if (++failedPolls >= 5) {
-          stopPolling();
-          jobMessage.textContent = `Lost contact with the job (${err.message}).`;
-          jobMessage.style.color = "var(--accent-danger)";
-        }
-      } finally {
-        polling = false;
-      }
-    }, 800);
+    trackJob(data.job_id, `${title} · ${payload.song_name}${payload.video ? ` (${payload.video})` : ""}`, onComplete, key);
   } catch (err) {
     alert(`Error: ${err.message}`);
   }
 }
+
+// a reloaded page picks the jobs the server is still running back up
+async function restoreJobs() {
+  try {
+    const { jobs } = await (await fetch("/api/jobs")).json();
+    jobs.forEach((j) => trackJob(j.id, `${JOB_LABEL[j.type] || j.type} · ${j.song_name}`, null, null));
+  } catch (_) { /* nothing to restore */ }
+}
+restoreJobs();
 
 function formatTime(seconds) {
   if (isNaN(seconds) || seconds === null) return "00:00";

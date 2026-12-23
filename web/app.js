@@ -6,7 +6,6 @@ let videoList = []; // the selected song's videos (from /api/library)
 let libSongs = []; // every song of the library with its videos
 let timings = [];
 let presets = {};
-let activeJobPollInterval = null;
 
 // Style state
 let styleState = {
@@ -228,23 +227,12 @@ const btnPreview10s = document.getElementById("btnPreview10s");
 const btnRenderFull = document.getElementById("btnRenderFull");
 const btnRenderClean = document.getElementById("btnRenderClean");
 const jobCard = document.getElementById("jobCard");
-const jobTitle = document.getElementById("jobTitle");
-const jobProgressBar = document.getElementById("jobProgressBar");
-const jobMessage = document.getElementById("jobMessage");
-const jobOutputLinks = document.getElementById("jobOutputLinks");
-const btnCancelJob = document.getElementById("btnCancelJob");
 const previewPanel = document.getElementById("previewPanel");
 const previewVideo = document.getElementById("previewVideo");
 const btnClosePreview = document.getElementById("btnClosePreview");
 
-let activeJobId = null;
 const PREVIEW_SECONDS = 10;
 
-// Buttons that start a long job; disabled while one is running.
-const jobButtons = () => [btnRealign, btnPreview10s, btnRenderFull, btnRenderClean];
-function setJobButtonsDisabled(disabled) {
-  jobButtons().forEach((b) => b && (b.disabled = disabled));
-}
 
 // Where the 10s preview should start, always in *source* song time (mainVideo is never
 // swapped for the preview, so its currentTime is the song position).
