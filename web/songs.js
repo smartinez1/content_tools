@@ -98,7 +98,20 @@
     }
     renderGrid();
     renderInbox();
+    fillInbox();
     await loadDetail();
+  }
+
+  // the list comes back at once; ffmpeg reads the size and length of new videos in the background
+  let inboxFilling = false;
+  async function fillInbox() {
+    if (inboxFilling || !lib.inbox.some((r) => r.pending)) return;
+    inboxFilling = true;
+    try {
+      const res = await api("/api/library/inbox");
+      lib.inbox = res.inbox;
+      renderInbox();
+    } catch (_) { /* the rows stay without sizes; the next refresh tries again */ } finally { inboxFilling = false; }
   }
 
   function chip(text, ok) {
@@ -192,6 +205,17 @@
     );
   }
 
+  // move an inbox file into the song; when it is already there, offer to replace it (the old one goes to the trash)
+  async function importRow(row, role) {
+    const body = { path: row.path, role };
+    try {
+      return await api(`/api/library/songs/${q(detail.id)}/import`, { method: "POST", body });
+    } catch (e) {
+      if (!/already exists/.test(e.message) || !confirm(`${e.message}\nReplace it? (the old one goes to the trash)`)) throw e;
+      return api(`/api/library/songs/${q(detail.id)}/import`, { method: "POST", body: { ...body, overwrite: true } });
+    }
+  }
+
   async function assign(row, role) {
     if (!detail) return alert("Pick a song first (header).");
     if (role === "master" && detail.master && !confirm("Replace the current master? The old one goes to the trash.")) return;
@@ -199,7 +223,7 @@
       if (role === "master" && detail.master) {
         await api(`/api/library/songs/${q(detail.id)}/files?path=${q(detail.master_file.path)}`, { method: "DELETE" });
       }
-      await api(`/api/library/songs/${q(detail.id)}/import`, { method: "POST", body: { path: row.path, role } });
+      await importRow(row, role);
     } catch (e) {
       return alert(e.message);
     }
@@ -495,17 +519,29 @@
   }
 
   // ---------------- uploads ----------------
-  function upload(file, role, overwrite = false) {
-    const line = el("div", { textContent: `${file.name}: 0%` });
-    els.uploads.append(line);
+  // asked inside the upload line (a pop-up dialog is easy to miss or get blocked): resolves true to replace
+  function askReplace(line, name, text) {
+    return new Promise((resolve) => {
+      const answer = (yes) => { line.replaceChildren(`${name}: ${yes ? "replacing…" : "skipped"}`); resolve(yes); };
+      line.replaceChildren(`${name}: ${text} `, btn("Replace", "The old one goes to the trash", () => answer(true)), " ",
+        btn("Skip", "Keep the old one", () => answer(false)));
+    });
+  }
+
+  // one PUT of the raw file with a progress line; on a 409 the line asks whether to replace and tries again
+  function sendFile(file, urlFor, existsText, overwrite = false, line = null) {
+    if (!line) {
+      line = el("div", { textContent: `${file.name}: 0%` });
+      (urlFor.target || els.uploads).append(line);
+    }
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("PUT", `/api/library/songs/${q(detail.id)}/upload?role=${role}&filename=${q(file.name)}${overwrite ? "&overwrite=true" : ""}`);
+      xhr.open("PUT", urlFor(overwrite));
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) line.textContent = `${file.name}: ${Math.round((e.loaded / e.total) * 100)}%`; };
-      xhr.onload = () => {
-        if (xhr.status === 409 && !overwrite && confirm(`${file.name} already exists. Replace it? (the old one goes to the trash)`)) {
-          line.remove();
-          return upload(file, role, true).then(resolve);
+      xhr.onload = async () => {
+        if (xhr.status === 409 && !overwrite) {
+          if (await askReplace(line, file.name, existsText)) return sendFile(file, urlFor, existsText, true, line).then(resolve);
+          return resolve();
         }
         let msg = "done";
         if (xhr.status >= 300) { try { msg = JSON.parse(xhr.responseText).detail; } catch (_) { msg = `error ${xhr.status}`; } line.style.color = "var(--accent-danger)"; }
@@ -515,33 +551,31 @@
       xhr.onerror = () => { line.textContent = `${file.name}: network error`; line.style.color = "var(--accent-danger)"; resolve(); };
       xhr.send(file);
     });
+  }
+
+  function upload(file, role, overwrite = false) {
+    const url = (ow) => `/api/library/songs/${q(detail.id)}/upload?role=${role}&filename=${q(file.name)}${ow ? "&overwrite=true" : ""}`;
+    return sendFile(file, url, "already exists. Replace it?", overwrite);
   }
 
   // files dropped on the Inbox card: they land in inbox/ and are assigned to a song afterwards
-  function uploadToInbox(file, overwrite = false) {
-    const line = el("div", { textContent: `${file.name}: 0%` });
+  function uploadToInbox(file) {
+    const url = (ow) => `/api/library/inbox/upload?filename=${q(file.name)}${ow ? "&overwrite=true" : ""}`;
+    url.target = els.inboxUploads;
+    // a name already in the inbox is asked about before the file is sent, so a big video isn't sent twice
+    const known = (lib?.inbox || []).some((r) => r.path === file.name);
+    if (!known) return sendFile(file, url, "is already in the inbox. Replace it?");
+    const line = el("div", {});
     els.inboxUploads.append(line);
-    return new Promise((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("PUT", `/api/library/inbox/upload?filename=${q(file.name)}${overwrite ? "&overwrite=true" : ""}`);
-      xhr.upload.onprogress = (e) => { if (e.lengthComputable) line.textContent = `${file.name}: ${Math.round((e.loaded / e.total) * 100)}%`; };
-      xhr.onload = () => {
-        if (xhr.status === 409 && !overwrite && confirm(`${file.name} is already in the inbox. Replace it? (the old one goes to the trash)`)) {
-          line.remove();
-          return uploadToInbox(file, true).then(resolve);
-        }
-        let msg = "done";
-        if (xhr.status >= 300) { try { msg = JSON.parse(xhr.responseText).detail; } catch (_) { msg = `error ${xhr.status}`; } line.style.color = "var(--accent-danger)"; }
-        line.textContent = `${file.name}: ${msg}`;
-        resolve();
-      };
-      xhr.onerror = () => { line.textContent = `${file.name}: network error`; line.style.color = "var(--accent-danger)"; resolve(); };
-      xhr.send(file);
-    });
+    return askReplace(line, file.name, "is already in the inbox. Replace it?")
+      .then((yes) => (yes ? sendFile(file, url, "", true, line) : undefined));
   }
 
+  // a few at a time: one big file doesn't make the others wait
   async function inboxUploadAll(files) {
-    for (const f of files) await uploadToInbox(f);
+    const queue = [...files];
+    const worker = async () => { while (queue.length) await uploadToInbox(queue.shift()); };
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
     await loadLibrary();
     setTimeout(() => els.inboxUploads.replaceChildren(), 4000);
   }

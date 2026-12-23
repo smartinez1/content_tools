@@ -202,23 +202,35 @@ def _song_detail(song: library.Song) -> dict:
     }
 
 
-def _inbox_rows() -> list[dict]:
+def _inbox_rows(probe: bool = True) -> list[dict]:
+    """The inbox. With ``probe`` False a video ffmpeg has not looked at yet comes back with ``pending: True`` and no
+    size / length, so the list is instant; ``GET /api/library/inbox`` fills those in."""
     root = ui.lib().inbox_dir
     rows = []
     for p in ui.lib().inbox_files():
         row = {"name": p.name, "path": str(p.relative_to(root)), "size_mb": round(p.stat().st_size / 1e6, 1),
                "folder": str(p.parent.relative_to(root)) if p.parent != root else ""}
         if p.suffix.lower() in library.VIDEO_EXTS:
-            info = ui._media_info(p)
+            info = ui._cached_media_info(p) or (ui._media_info(p) if probe else None)
+            if info is None:
+                row["pending"] = True
+                rows.append(row)
+                continue
             row.update(width=info["width"], height=info["height"], duration=round(info["duration"], 2),
                        guess=library.classify_video(info["width"], info["height"], p.name))
         rows.append(row)
     return rows
 
 
+@router.get("/api/library/inbox")
+def get_inbox():
+    """The inbox with every video's size and length (this is the slow part of listing a big inbox)."""
+    return {"inbox": _inbox_rows()}
+
+
 @router.get("/api/library")
 def get_library():
-    return {"songs": [s.summary() for s in ui.lib().songs()], "inbox": _inbox_rows(),
+    return {"songs": [s.summary() for s in ui.lib().songs()], "inbox": _inbox_rows(probe=False),
             "formats": [{"id": k, "label": v["label"]} for k, v in FORMATS.items()]}
 
 
@@ -413,7 +425,9 @@ def import_from_inbox(song_id: str, payload: dict = Body(...)):
         if role == "version" else None
     target = _unique_target(song, role, src.name, version[0] if version else None)
     if target.exists():
-        raise HTTPException(status_code=409, detail=f"{target.name} already exists in the song.")
+        if not payload.get("overwrite"):
+            raise HTTPException(status_code=409, detail=f"{target.name} already exists in the song.")
+        ui._trash(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(target))
     _place(song, role, target, version)

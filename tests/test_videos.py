@@ -1,6 +1,7 @@
 """Videos per song: the schema 1 -> 2 upgrade, tagged videos, their saved looks and the endpoints."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -225,6 +226,18 @@ class TestVideoApi(unittest.TestCase):
         self.assertEqual(self.client.get("/api/video/source/song", params={"video": "mobile-rec"}).status_code, 200)
         r = self.client.post("/api/fx-frame", json={"song_name": "song", "video": "mobile-rec", "time_sec": 0.2})
         self.assertEqual(r.status_code, 200, r.text)
+        # asking again while the copy is being made joins that job: two jobs on one scratch file broke the export
+        os.remove(next((self.root / ".content_tools" / "proxies" / "song").glob("mobile-rec-*.mp4")))
+        running = lyrics_sync_ui.Job("video-prepare", "mobile-rec")
+        running.status = "running"
+        running.prepare_out = str(lyrics_sync_ui._framed_path(lyrics_sync_ui.song_or_404("song"),
+                                                              lyrics_sync_ui.song_or_404("song").video("mobile-rec")))
+        lyrics_sync_ui.jobs[running.id] = running
+        joined = self.client.post("/api/video-prepare", json={"song": "song", "video": "mobile-rec"}).json()
+        self.assertEqual(joined["job_id"], running.id)
+        lyrics_sync_ui.jobs.pop(running.id)
+        prep = self.client.post("/api/video-prepare", json={"song": "song", "video": "mobile-rec"}).json()
+        self._wait(prep["job_id"])
         # a different crop is a different copy, the old one is cleaned up when the new one is made
         self.client.put("/api/edit-settings", json={"song": "song", "path": "footage/rec.mp4",
                                                      "settings": {"start": 0, "end": 1, "zoom": 2}})

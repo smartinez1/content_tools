@@ -625,13 +625,20 @@ def prepare_video(payload: dict = Body(...)):
     if out.is_file():
         return {**base, "ready": True}
     job = ui.Job("video-prepare", v["id"])
+    job.prepare_out = str(out)
     with ui.jobs_lock:
+        # the page asks again on every tab / video / settings change: join the copy already being made, because two
+        # jobs writing the same scratch file corrupt each other ("Unable to re-open ... for shifting data")
+        for other in ui.jobs.values():
+            if (other.type == "video-prepare" and getattr(other, "prepare_out", None) == job.prepare_out
+                    and other.status in ("queued", "running")):
+                return {**base, "ready": False, "job_id": other.id}
         ui.jobs[job.id] = job
 
     def run():
         job.status = "running"
         job.message = "Framing the clip for the stage..."
-        scratch = out.with_name(f"{out.stem}.part.mp4")
+        scratch = out.with_name(f"{out.stem}.{job.id}.part.mp4")
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
             for old in out.parent.glob(f"{v['id']}-*.mp4"):  # a changed crop leaves old copies behind

@@ -1241,6 +1241,15 @@ def _http_detail(e: Exception) -> str:
 _INFO_CACHE: dict[tuple, dict] = {}
 
 
+def _cached_media_info(path: Path) -> dict | None:
+    """What ``_media_info`` already knows about a file, or None (never runs ffmpeg)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return _INFO_CACHE.get((str(path), st.st_mtime_ns, st.st_size))
+
+
 def _media_info(path: Path) -> dict:
     """Size/fps/duration of a video (header only, cached by mtime)."""
     st = path.stat()

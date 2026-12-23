@@ -83,7 +83,13 @@ class TestLibraryApi(unittest.TestCase):
         make_video(self.root / "inbox" / "recordings" / "r.mp4", "192x108")
         lib = self.client.get("/api/library").json()
         self.assertEqual([i["path"] for i in lib["inbox"]], ["recordings/r.mp4"])
-        self.assertEqual(lib["inbox"][0]["guess"], "recording")
+        # the list is instant: ffmpeg has not looked at the new video yet, /api/library/inbox fills it in
+        self.assertTrue(lib["inbox"][0]["pending"])
+        self.assertNotIn("guess", lib["inbox"][0])
+        full = self.client.get("/api/library/inbox").json()["inbox"]
+        self.assertEqual(full[0]["guess"], "recording")
+        self.assertNotIn("pending", full[0])
+        self.assertNotIn("pending", self.client.get("/api/library").json()["inbox"][0])  # now cached
         r = self.client.post("/api/library/songs/a/import", json={"path": "recordings/r.mp4", "role": "footage"})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertTrue((self.root / "songs/a/footage/r.mp4").is_file())
@@ -95,6 +101,23 @@ class TestLibraryApi(unittest.TestCase):
         d = self.client.delete(f"/api/library/songs/a/clips/{clip['id']}").json()
         self.assertEqual(d["footage"], [])
         self.assertTrue((self.root / "inbox/r.mp4").is_file())
+
+    def test_import_replaces_a_file_that_is_already_there(self):
+        add_song(self.root, "a")
+        (self.root / "songs/a/footage").mkdir(parents=True, exist_ok=True)
+        (self.root / "songs/a/footage/r.mp4").write_bytes(b"old")
+        (self.root / "inbox").mkdir(exist_ok=True)
+        (self.root / "inbox/r.mp4").write_bytes(b"new")
+        body = {"path": "r.mp4", "role": "footage"}
+        r = self.client.post("/api/library/songs/a/import", json=body)
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual((self.root / "songs/a/footage/r.mp4").read_bytes(), b"old")
+        r = self.client.post("/api/library/songs/a/import", json={**body, "overwrite": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((self.root / "songs/a/footage/r.mp4").read_bytes(), b"new")
+        self.assertFalse((self.root / "inbox/r.mp4").exists())
+        trashed = list((self.root / ".content_tools/trash").glob("* - r.mp4"))
+        self.assertEqual([t.read_bytes() for t in trashed], [b"old"])
 
     def test_inbox_paths_cannot_escape(self):
         add_song(self.root, "a")
