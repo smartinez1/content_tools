@@ -103,6 +103,23 @@ class TestEngine(unittest.TestCase):
         for off in ({"title": "  "}, {"title": "abc", "title_opacity": 0.0}):
             self.assertEqual(int(covers.render_cover(np.zeros((100, 100, 3), np.uint8), {**PLAIN, **off}, 200).sum()), 0)
 
+    def test_japanese_text_is_drawn_with_a_japanese_font(self):
+        if covers._cjk_font(40) is None:
+            self.skipTest("no Japanese font on this machine")
+
+        def draw(text):
+            s = {**PLAIN, "title": text, "title_size": 20, "title_opacity": 1.0, "title_y": 0.5}
+            return covers.render_cover(np.zeros((100, 100, 3), np.uint8), s, 400)
+
+        kanji, other, mixed = draw("希望"), draw("夜明け"), draw("cerca 希望")
+        self.assertGreater(int((kanji.sum(axis=2) > 0).sum()), 500)
+        # a missing glyph is the same empty box for every character; real glyphs differ per word
+        self.assertFalse(np.array_equal(kanji, draw("希希")))
+        self.assertGreater(int((other.sum(axis=2) > 0).sum()), 500)
+        # Latin and Japanese letters share one line
+        ys = np.nonzero((mixed.sum(axis=2) > 0).any(axis=1))[0]
+        self.assertLess(ys.max() - ys.min(), 400 * 0.2)
+
     def test_name_is_a_second_text_layer_with_its_own_place_and_colour(self):
         black = np.zeros((100, 100, 3), np.uint8)
         s = {**PLAIN, "title": "", "name": "cerca", "name_y": 0.9, "name_color": "#00ff00", "name_size": 10, "name_opacity": 1.0}

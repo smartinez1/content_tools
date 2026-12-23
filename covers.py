@@ -11,6 +11,7 @@ with the canvas, so a 1080 px preview and a 3000 px export look the same.
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -175,6 +176,40 @@ def _title_font(px: int):
         return ImageFont.load_default()
 
 
+_CJK_FONT_SPEC = "sans-serif:lang=ja:bold"
+_CJK_FALLBACKS = ("/System/Library/Fonts/ヒラギノ角ゴシック W7.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                  "/Library/Fonts/Arial Unicode.ttf", "C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/msgothic.ttc",
+                  "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc")
+
+
+def _is_cjk(ch: str) -> bool:
+    """Kanji, kana, hangul and full-width forms: what Helvetica has no glyphs for."""
+    o = ord(ch)
+    return (0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF or 0xFE30 <= o <= 0xFE4F
+            or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x2FA1F)
+
+
+def _cjk_font(px: int):
+    """A bold Japanese-capable font at ``px`` (fontconfig first, then well-known files), or None."""
+    from PIL import ImageFont
+
+    candidates: list[tuple[str, int]] = []
+    try:
+        out = subprocess.run(["fc-match", "-f", "%{file}\n%{index}", _CJK_FONT_SPEC], capture_output=True,
+                             text=True, timeout=5).stdout.split("\n")
+        if out and out[0].strip():
+            candidates.append((out[0].strip(), int(out[1]) & 0xFFFF if len(out) > 1 and out[1].strip().isdigit() else 0))
+    except Exception:
+        pass
+    candidates += [(path, 0) for path in _CJK_FALLBACKS]
+    for path, index in candidates:
+        try:
+            return ImageFont.truetype(path, px, index=index)
+        except Exception:
+            continue
+    return None
+
+
 def draw_text(frame: np.ndarray, s: dict, prefix: str = "title") -> np.ndarray:
     """A text layer laid on ``frame`` (BGR): bold Helvetica, letter-spaced, optionally soft, centred on its position.
     ``prefix`` picks the layer: ``title`` or ``name`` (the name of the project)."""
@@ -186,21 +221,32 @@ def draw_text(frame: np.ndarray, s: dict, prefix: str = "title") -> np.ndarray:
 
     size = frame.shape[0]
     px = max(8, int(round(size * s[f"{prefix}_size"] / 100.0)))
-    font = _title_font(px)
+    latin = _title_font(px)
+    cjk = _cjk_font(px) if any(_is_cjk(ch) for ch in text) else None
+
+    def font_of(ch):  # Helvetica has no kanji / kana: those letters come from a Japanese font
+        return cjk if cjk is not None and _is_cjk(ch) else latin
+
     gap = s[f"{prefix}_spacing"] * px
     lines = text.split("\n")
     line_h = px * 1.12
     widths = []
     for line in lines:
-        widths.append(sum(font.getlength(ch) + gap for ch in line) - (gap if line else 0))
+        widths.append(sum(font_of(ch).getlength(ch) + gap for ch in line) - (gap if line else 0))
+    try:
+        ascent = latin.getmetrics()[0]
+    except AttributeError:
+        ascent = int(px * 0.8)
     layer = Image.new("L", (size, size), 0)
     draw = ImageDraw.Draw(layer)
     top = s[f"{prefix}_y"] * size - line_h * len(lines) / 2
     for i, line in enumerate(lines):
         x = s[f"{prefix}_x"] * size - widths[i] / 2
         for ch in line:
-            draw.text((x, top + i * line_h), ch, font=font, fill=255)
-            x += font.getlength(ch) + gap
+            f = font_of(ch)
+            # one baseline for every font, so Latin and Japanese letters sit on the same line
+            draw.text((x, top + i * line_h + ascent), ch, font=f, fill=255, anchor="ls")
+            x += f.getlength(ch) + gap
     alpha = np.asarray(layer, np.float32) / 255.0
     sigma = s[f"{prefix}_blur"] * size / PREVIEW_SIZE
     if sigma > 0.2:
