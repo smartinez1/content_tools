@@ -25,7 +25,7 @@
     songMeta: $("editSongMeta"), fadeNote: $("editFadeNote"),
     logoIn: $("editLogoIn"), logoOut: $("editLogoOut"), tagOn: $("editTag"), brandNote: $("editBrandNote"), btnTagPlay: $("btnEditTagPlay"),
     btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
-    version: $("editVersion"), versionNote: $("editVersionNote"),
+    version: $("editVersion"), versionNote: $("editVersionNote"), baked: $("editVersionBaked"), bakedRow: $("editVersionBakedRow"),
     fadeIn: $("editFadeIn"), fadeOut: $("editFadeOut"),
     name: $("editName"), outDir: $("editOutDir"), btnExport: $("btnEditExport"),
     jobCard: $("editJobCard"), jobTitle: $("editJobTitle"), jobBar: $("editJobBar"),
@@ -174,6 +174,7 @@
     { key: "framing", ...radios("editFraming") },
     { key: "audio", ...radios("editAudio") },
     { key: "version", get: () => els.version.value || null, set: (v) => { els.version.value = v && [...els.version.options].some((o) => o.value === v) ? v : ""; } },
+    { key: "version_baked", get: () => !!els.baked.checked && !!els.version.value, set: (v) => { els.baked.checked = !!v; } },
     { key: "fade_in", ...num(els.fadeIn) },
     { key: "fade_out", ...num(els.fadeOut) },
     { key: "lyrics_nudge", ...num(els.nudge) },
@@ -215,7 +216,7 @@
   const stepSeconds = () => (locked() ? beatPeriod() * gridStep() : NUDGE);
   // a song version plays the recording faster / slower: the picture and fades run in output time
   const chosenVersion = () => (data?.versions || []).find((x) => x.id === els.version.value) || null;
-  const speed = () => chosenVersion()?.ratio || 1;
+  const speed = () => (els.baked.checked ? 1 : chosenVersion()?.ratio || 1); // an already sped-up recording keeps its speed
   const fadePeriod = () => beatPeriod() / speed(); // one beat of the recording, as it will sound
   // a fade that is on lasts at least one beat (a smaller value would round to "off")
   const snapFade = (v) => {
@@ -236,7 +237,10 @@
     const v = chosenVersion();
     document.querySelectorAll('input[name="editAudio"]').forEach((r) => { r.disabled = !!v || (r.value === "master" && !data?.master); });
     els.versionNote.hidden = !v;
-    if (v) els.versionNote.textContent = `Sound: ${v.label} (${v.bpm} BPM, ${v.semitones > 0 ? "+" : ""}${v.semitones} semitones, x${v.ratio.toFixed(3)}). ` +
+    els.bakedRow.hidden = !v;
+    if (v) els.versionNote.textContent = els.baked.checked
+      ? `Sound: ${v.label} (${v.bpm} BPM, x${v.ratio.toFixed(3)}). The recording is already at this tempo, so the picture keeps its speed; the song version's sound replaces its own and the lyrics are sped up to match. It is placed by finding the recording in the version.`
+      : `Sound: ${v.label} (${v.bpm} BPM, ${v.semitones > 0 ? "+" : ""}${v.semitones} semitones, x${v.ratio.toFixed(3)}). ` +
       "The picture is sped up or slowed down to match; the recording's own sound is not used. It is placed by finding the recording in the original master.";
   }
   function updateFadeUi() {
@@ -814,6 +818,7 @@
     }));
     document.querySelectorAll('input[name="editAudio"]').forEach((r) => r.addEventListener("change", saveSoon));
     els.version.addEventListener("change", () => { snapFades(); changed(); });
+    els.baked.addEventListener("change", () => { syncVersionUi(); snapFades(); changed(); });
     els.video.addEventListener("seeked", shotSoon);
     els.btnMatch.addEventListener("click", match);
     els.btnPreview.addEventListener("click", previewNow);

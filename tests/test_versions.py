@@ -224,6 +224,27 @@ class TestEditWithAVersion(VersionBase):
         self.assertAlmostEqual(found["position"], 5 / RATIO, delta=0.1)
         self.assertGreater(found["confidence"], 0.8)
 
+    def test_a_recording_already_at_the_versions_tempo_keeps_its_speed(self):
+        # the recording is the version's own stretch (versions seconds 4..7.2 = master 5..9): already sped up
+        ffmpeg("-ss", 5 / RATIO, "-t", 4 / RATIO, "-i", self.song.version_file(self.version), self.root / "fast.wav")
+        make_video(self.root / "fastpic.mp4", "192x108", seconds=4 / RATIO, rate=15)
+        ffmpeg("-i", self.root / "fastpic.mp4", "-i", self.root / "fast.wav", "-map", "0:v", "-map", "1:a",
+               "-c:v", "copy", "-c:a", "aac", "-shortest", self.song.footage_dir / "fast.mp4")
+        self.body = {"song": "song", "path": "footage/fast.mp4"}
+        job = self.export({"start": 0, "end": 3.2, "version": "sped-up", "version_baked": True, "framing": "fit"}, "fast")
+        self.assertEqual(job["status"], "completed", job.get("message"))
+        self.assertEqual(job["result"]["audio"], "version")
+        self.assertAlmostEqual(job["result"]["seconds"], 3.2, delta=0.05)  # not 3.2 / ratio
+        out = self.song.folder / "exports" / "mobile" / "edits" / "fast.mp4"
+        self.assertAlmostEqual(editor.probe(out)["duration"], 3.2, delta=0.25)
+        found = editor.find_in_master(self.song.version_file(self.version), out, seconds=2.5)
+        self.assertAlmostEqual(found["position"], 5 / RATIO, delta=0.15)
+        r = self.client.put("/api/edit-settings", json={**self.body, "settings": {"start": 0, "end": 3.2, "version": "sped-up",
+                                                                                "version_baked": True}})
+        self.assertEqual(r.status_code, 200, r.text)
+        saved = self.client.get("/api/edit-sources", params={"song": "song"}).json()["sources"]
+        self.assertTrue(any((x["settings"] or {}).get("version_baked") for x in saved))
+
     def test_a_version_never_falls_back_to_the_recordings_sound(self):
         # in point 0 of a recording that does not match the master: refuse instead of using its sound
         import numpy as np

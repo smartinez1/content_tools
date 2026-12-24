@@ -207,10 +207,11 @@ def start_edit_proxy(payload: dict = Body(...)):
     return {"job_id": job.id}
 
 
-def _edit_position(owner: library.Song, src: Path, start: float) -> dict | None:
+def _edit_position(owner: library.Song, src: Path, start: float, reference: Path | None = None) -> dict | None:
     """Where the recording's in point sits in the song's master (cached on the clip while the in
-    point and the master stay the same). ``None`` when the song has no master."""
-    master = owner.master
+    point and the master stay the same). ``None`` when the song has no master. ``reference`` = a song
+    version to search instead (a recording already at that tempo): the position is then in version time."""
+    master = reference or owner.master
     if master is None:
         return None
     ev = _edit_video(owner, src)
@@ -281,7 +282,7 @@ def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: 
     start = s["start"] if start is None else start
     length = (s["end"] - s["start"]) if length is None else length
     plan = {"entry": None, "master_position": None, "ass": None, "safe_area": None, "fx": None, "note": "",
-            "lyric_offset": None, "version": None, "ratio": 1.0, "warp": None}
+            "lyric_offset": None, "version": None, "ratio": 1.0, "warp": None, "baked": False}
     if s.get("version"):
         ver = owner.version_info(s["version"])
         if ver is None:
@@ -289,15 +290,19 @@ def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: 
         if owner.master is None:
             raise HTTPException(status_code=400, detail="A song version needs the original master to be placed against.")
         plan["version"], plan["ratio"] = ver, ver["ratio"]
+        plan["baked"] = bool(s.get("version_baked"))
     if s["captions"] and owner.master is None:
         raise HTTPException(status_code=400, detail="Lyrics need the song's master audio (add it in the Songs tab).")
     if s["captions"] and owner.timings is None:
         raise HTTPException(status_code=400, detail="This song has no lyric timings yet (run Re-align in the Studio).")
     if s["captions"] or s["audio"] == "master" or plan["version"]:
-        entry = _edit_position(owner, src, s["start"])
+        entry = _edit_position(owner, src, s["start"], plan["version"]["file"] if plan["baked"] else None)
         plan["entry"] = entry
         if entry and entry["confidence"] >= editor.MIN_CONFIDENCE:
             plan["master_position"] = entry["position"] + (start - s["start"])
+            if plan["baked"]:  # found in the version's own time: the lyrics and the tag work in master time
+                plan["version_position"] = plan["master_position"]
+                plan["master_position"] = plan["version_position"] * plan["ratio"]
             plan["note"] = f" Master matched at {entry['position']:.2f} s ({entry['confidence']:.0%})."
         elif plan["version"]:
             raise HTTPException(
@@ -318,7 +323,7 @@ def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: 
         plan["safe_area"] = parse_safe_area(True, DEFAULT_FORMAT)
     if s["captions"]:
         offset = ui._offset_of(owner, DEFAULT_FORMAT) + _master_lag(owner) - plan["master_position"] + s["lyrics_nudge"]
-        text = editor.lyrics_ass(owner.timings, s["look"]["style"], length / plan["ratio"], time_offset=offset,
+        text = editor.lyrics_ass(owner.timings, s["look"]["style"], length / _picture_ratio(plan), time_offset=offset,
                                  safe_area=plan["safe_area"], ref=FORMATS[DEFAULT_FORMAT]["ref"], ratio=plan["ratio"])
         plan["lyric_offset"] = offset
         plan["ass"] = scratch / "lyrics.ass"
@@ -326,9 +331,15 @@ def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: 
     if s["fx"]:
         plan["fx"] = AestheticConfig.from_dict(s["look"]["aesthetics"] or {})
     if plan["version"]:  # the version's own time of the clip's first frame: master time / ratio
-        plan["warp"] = {"ratio": plan["ratio"], "audio": plan["version"]["file"],
+        # a recording that is already at the version's tempo keeps its speed (ratio 1): only the sound is swapped
+        plan["warp"] = {"ratio": _picture_ratio(plan), "audio": plan["version"]["file"],
                         "start": plan["master_position"] / plan["ratio"]}
     return plan
+
+
+def _picture_ratio(plan: dict) -> float:
+    """How much the picture is sped up: the version's ratio, or 1 when the recording is already at that tempo."""
+    return 1.0 if plan.get("baked") else plan["ratio"]
 
 
 @router.post("/api/edit-frame")
@@ -337,7 +348,7 @@ def edit_frame(payload: dict = Body(...)):
     ``fx``) the Lo-Fi effects. ``crop: false`` gives the full source frame."""
     owner = ui.song_or_404(payload.get("song"))
     src = _edit_source(owner, payload.get("path"))
-    plan_offset, plan_ratio = None, 1.0
+    plan_offset, plan_ratio, plan_pratio = None, 1.0, 1.0
     try:
         info = editor.probe(src)
         s = editor.normalise_settings(_merged_edit_settings(owner, src, payload), info)
@@ -353,8 +364,9 @@ def edit_frame(payload: dict = Body(...)):
             with tempfile.TemporaryDirectory(prefix="edit_frame_") as tmp:
                 plan = _edit_prepare(owner, src, info, s, Path(tmp))
                 plan_offset, plan_ratio = plan["lyric_offset"], plan["ratio"]
+                plan_pratio = _picture_ratio(plan)
                 jpeg = editor.frame_image(src, t, s, info, ass_file=plan["ass"], safe_area=plan["safe_area"],
-                                          local_t=max(0.0, t - s["start"]) / plan["ratio"])
+                                          local_t=max(0.0, t - s["start"]) / _picture_ratio(plan))
             if plan["fx"] is not None:
                 import numpy as np
 
@@ -372,7 +384,7 @@ def edit_frame(payload: dict = Body(...)):
         "X-Upscale": f"{geo['upscale']:.2f}",
     }
     if plan_offset is not None:
-        state = editor.lyric_state(owner.timings, plan_offset, max(0.0, t - s["start"]) / plan_ratio, plan_ratio)
+        state = editor.lyric_state(owner.timings, plan_offset, max(0.0, t - s["start"]) / plan_pratio, plan_ratio)
         headers["X-Lyrics"] = "on" if state["active"] else "none"
         if state["next"] is not None:
             headers["X-Lyrics-Next"] = f"{state['next']:.2f}"
@@ -489,7 +501,8 @@ def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job, scratch:
             ass_file=plan["ass"], safe_area=plan["safe_area"], fx_config=plan["fx"],
             out_w=540 if preview else editor.OUT_W, out_h=960 if preview else editor.OUT_H, fast=preview,
         )
-        note = plan["note"] + (f" Song version {plan['version']['label']} (x{plan['ratio']:.3f})." if plan["version"] else "")
+        note = plan["note"] + (f" Song version {plan['version']['label']} (x{plan['ratio']:.3f}"
+                                  + (", recording already at that tempo" if plan["baked"] else "") + ")." if plan["version"] else "")
         if brand_plan and not preview:
             note += routes_brand._apply_brand(owner, scratch, result, brand_plan, work, job, plan["version"],
                                               tail_src=_tail_source(owner, src, s, run_s, plan, result))

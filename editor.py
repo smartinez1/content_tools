@@ -285,7 +285,7 @@ def find_in_master(master: Path, clip: Path, *, clip_start: float = 0.0, seconds
 # from here (``/api/edit-sources`` -> ``edit_schema``), so a new setting is added in one place plus its control.
 EDIT_DEFAULTS = {
     "start": 0.0, "end": None, "region": None, "framing": "fill", "fit_y": 0.5, "cx": 0.5, "cy": 0.5, "zoom": 1.0,
-    "audio": "recording", "version": None, "fade_in": 0.0, "fade_out": 0.0, "lyrics_nudge": 0.0,
+    "audio": "recording", "version": None, "version_baked": False, "fade_in": 0.0, "fade_out": 0.0, "lyrics_nudge": 0.0,
     "beat_lock": True, "beat_grid": 1.0,
     "brand_logo_in": True, "brand_logo_out": True, "brand_tag": True,
 }
@@ -325,6 +325,7 @@ def normalise_settings(raw: dict, info: dict) -> dict:
         "zoom": num("zoom", EDIT_DEFAULTS["zoom"], 1.0, MAX_ZOOM),
         "audio": audio,
         "version": version,
+        "version_baked": bool(version and raw.get("version_baked")),  # the recording is already at the version's tempo
         "master": raw.get("master") or None,
         "fade_in": num("fade_in", EDIT_DEFAULTS["fade_in"], 0.0, 10.0),
         "fade_out": num("fade_out", EDIT_DEFAULTS["fade_out"], 0.0, 10.0),
