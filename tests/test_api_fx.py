@@ -26,7 +26,7 @@ except Exception:  # fastapi/httpx or heavy deps not installed
 
 @unittest.skipIf(TestClient is None, "fastapi test client not available")
 class TestAlignValidation(unittest.TestCase):
-    def test_missing_video_is_reported_up_front_and_precisely(self):
+    def test_missing_audio_is_reported_up_front_and_precisely(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             add_song(root, "song", lyrics="[Verse]\nhola\n")
@@ -37,7 +37,7 @@ class TestAlignValidation(unittest.TestCase):
                 stop()
         self.assertEqual(res.status_code, 422)
         detail = res.json()["detail"]
-        self.assertIn("video (add one in the Songs tab)", detail)
+        self.assertIn("no audio to listen to", detail)
         self.assertNotIn("no lyrics yet", detail)
 
 
@@ -139,6 +139,37 @@ class TestAlignOnVocals(unittest.TestCase):
                 # removing the file sends Whisper back to the full mix
                 client.delete("/api/library/songs/song/files", params={"path": "song - vocals.wav"})
                 self.assertIsNone(client.get("/api/library/songs/song").json()["vocals_file"])
+            finally:
+                stop()
+
+    def test_alignment_needs_audio_not_a_video(self):
+        line = {"text": "hola", "start": 10.0, "end": 11.0, "words": [{"text": "hola", "start": 10.0, "end": 11.0}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            add_song(root, "bare", lyrics="hola\n")          # no master, no video, no vocals
+            add_song(root, "song", lyrics="hola\n", master=True)  # a master but no video
+            stop = use_project(root)
+            try:
+                client = TestClient(lyrics_sync_ui.app)
+                res = client.post("/api/align", json={"song_name": "bare"})
+                self.assertEqual(res.status_code, 422)
+                self.assertIn("no audio", res.json()["detail"])
+                client.put("/api/library/songs/song/upload", params={"role": "vocals", "filename": "v.wav"},
+                           content=(root / "songs" / "song" / "song.wav").read_bytes())
+                for turn in range(2):  # the vocals alone, then the master alone
+                    with mock.patch.object(lyrics_sync_ui, "align_lyrics", return_value=[line]) as aligned:
+                        res = client.post("/api/align", json={"song_name": "song"})
+                        self.assertEqual(res.status_code, 200, res.text)
+                        job = lyrics_sync_ui.jobs[res.json()["job_id"]]
+                        for _ in range(100):
+                            if job.status in ("completed", "failed"):
+                                break
+                            time.sleep(0.05)
+                    self.assertEqual(job.status, "completed", job.error)
+                    saved = json.loads(lyrics_sync_ui.song_or_404("song").timings_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved[0]["start"], 10.0)  # no video, so nothing to shift onto
+                    self.assertEqual(Path(aligned.call_args.args[0]).name, "song - vocals.wav" if turn == 0 else "song.wav")
+                    client.delete("/api/library/songs/song/files", params={"path": "song - vocals.wav"})
             finally:
                 stop()
 

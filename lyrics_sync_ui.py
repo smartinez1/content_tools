@@ -870,17 +870,18 @@ def start_align(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="song_name required")
 
     # Check everything up front so the user gets a precise message instead of a failed job.
+    # Whisper needs sound, not a video: the vocals, the master or a video's sound all do. A video only matters because
+    # the timings are measured on its clock.
     song, vid, fmt = _lyric_vctx(song_name, payload.get("video"), payload.get("format"), "Aligning")
     video = song.video_source(vid)
     lyrics_path = song.lyrics
     wav = song.master
+    vocals = song.vocals
     problems = []
     # lyrics are optional: with them Whisper aligns exactly that text, without them it listens and writes the lyrics
     language = str(payload.get("language") or song.data.get("language") or "es")[:8]
-    if not video:
-        problems.append(f"no {FORMATS[fmt]['label']} video (add one in the Songs tab)")
-    if not video and not wav:
-        problems.append("no audio to align either (add the song's master)")
+    if not (vocals or wav or (video and has_audio(video))):
+        problems.append("no audio to listen to (add the song's vocals or master in the Songs tab, or a video with sound)")
     if problems:
         raise HTTPException(status_code=422, detail="Cannot align '" + song_name + "': " + "; ".join(problems) + ".")
 
@@ -897,14 +898,12 @@ def start_align(payload: dict = Body(...)):
                 raise RuntimeError(f"'{lyrics_path.name}' has no lyric lines.")
             audio = video
             if not video or not has_audio(video):
-                if not wav:
-                    raise RuntimeError("Video has no audio and no WAV master found.")
-                audio = wav
-            # vocals alone (optional) are clearer to Whisper than the mix. They run on the master's clock, so the
-            # timings are moved back onto the video's (the master's time = the video's time + its lag).
+                audio = wav or vocals
+            # vocals alone (optional) are clearer to Whisper than the mix. They run on the master's clock, so with a
+            # video the timings are moved back onto the video's (the master's time = the video's time + its lag).
             shift = 0.0
-            if song.vocals:
-                audio = song.vocals
+            if vocals:
+                audio = vocals
                 if video:
                     job.message = "Lining the vocals up with the video..."
                     shift = -routes_edit._master_lag(song, video)
