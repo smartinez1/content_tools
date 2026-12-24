@@ -120,6 +120,28 @@ class TestEngine(unittest.TestCase):
         ys = np.nonzero((mixed.sum(axis=2) > 0).any(axis=1))[0]
         self.assertLess(ys.max() - ys.min(), 400 * 0.2)
 
+    def test_every_export_format_encodes_a_readable_file(self):
+        import io
+
+        from PIL import Image
+
+        frame = np.random.default_rng(1).integers(0, 255, (64, 64, 3), dtype=np.uint8)
+        sizes = {}
+        for kind, info in covers.EXPORT_FORMATS.items():
+            data = covers.encode(frame, kind, 90)
+            sizes[kind] = len(data)
+            if kind == "pdf":
+                self.assertTrue(data.startswith(b"%PDF"))
+                continue
+            img = Image.open(io.BytesIO(data))
+            self.assertEqual(img.size, (64, 64), kind)
+            if kind in ("png", "tiff", "bmp"):  # lossless: the pixels survive (RGB order, not BGR)
+                self.assertTrue(np.array_equal(np.asarray(img.convert("RGB"))[..., ::-1], frame), kind)
+        self.assertLess(sizes["jpg"], sizes["png"])
+        self.assertGreater(len(covers.encode(frame, "jpg", 95)), len(covers.encode(frame, "jpg", 50)))
+        self.assertTrue(covers.encode(frame, "nonsense").startswith(b"\x89PNG"))
+        self.assertEqual({f["id"] for f in covers.schema()["formats"]}, set(covers.EXPORT_FORMATS))
+
     def test_name_is_a_second_text_layer_with_its_own_place_and_colour(self):
         black = np.zeros((100, 100, 3), np.uint8)
         s = {**PLAIN, "title": "", "name": "cerca", "name_y": 0.9, "name_color": "#00ff00", "name_size": 10, "name_opacity": 1.0}
@@ -300,6 +322,21 @@ class TestApi(unittest.TestCase):
                                                              "song": "song", "settings": {"size": 300}})
         self.assertEqual(again.status_code, 200)
         self.assertEqual(cv2.imread(str(out)).shape[:2], (300, 300))
+
+    def test_export_in_every_format_and_quality(self):
+        for kind, ext in (("webp", "webp"), ("tiff", "tif"), ("bmp", "bmp"), ("pdf", "pdf"), ("png", "png"), ("nonsense", "png")):
+            res = self.client.post("/api/covers/export", json={"path": "other_pics/cover one.jpg", "name": f"as {kind}", "format": kind,
+                                                               "song": "song", "settings": {"size": 256}})
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(res.json()["name"], f"as {kind}.{ext}")
+            self.assertTrue((self.root / res.json()["path"]).stat().st_size > 100)
+        sizes = []
+        for q in (40, 100):
+            res = self.client.post("/api/covers/export", json={"path": "other_pics/cover one.jpg", "name": "q", "format": "jpg", "quality": q,
+                                                               "song": "song", "settings": {"size": 256}}).json()
+            sizes.append(res["size_mb"])
+        self.assertLess(sizes[0], sizes[1])
+        self.assertEqual({f["id"] for f in self.client.get("/api/covers/schema").json()["formats"]}, set(covers.EXPORT_FORMATS))
 
     def test_export_without_a_song_goes_to_other_pics_as_jpeg(self):
         res = self.client.post("/api/covers/export", json={"path": "other_pics/cover one.jpg", "format": "jpg", "settings": {"size": 300}})

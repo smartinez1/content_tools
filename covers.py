@@ -323,12 +323,42 @@ def render_cover(image: np.ndarray, settings: dict | None, size: int | None = No
     return apply_fx_frame(frame, ctx, s["bass"], s["mids"], s["highs"])
 
 
+# what the Save button can write; ``quality`` marks the formats where it matters
+EXPORT_FORMATS = {
+    "png": {"label": "PNG (lossless, the default)", "ext": "png", "quality": False},
+    "jpg": {"label": "JPEG (small, for uploads)", "ext": "jpg", "quality": True},
+    "webp": {"label": "WebP (small, 100 = lossless)", "ext": "webp", "quality": True},
+    "tiff": {"label": "TIFF (lossless, for print)", "ext": "tif", "quality": False},
+    "bmp": {"label": "BMP (uncompressed)", "ext": "bmp", "quality": False},
+    "pdf": {"label": "PDF (for print)", "ext": "pdf", "quality": False},
+}
+PRINT_DPI = 300
+
+
 def encode(frame: np.ndarray, kind: str = "jpg", quality: int = 92) -> bytes:
-    ok, buf = cv2.imencode(".png" if kind == "png" else ".jpg", frame,
-                           [cv2.IMWRITE_JPEG_QUALITY, int(quality)] if kind != "png" else [cv2.IMWRITE_PNG_COMPRESSION, 3])
-    if not ok:
-        raise RuntimeError("Could not encode the cover.")
-    return buf.tobytes()
+    """The picture (BGR) as the bytes of a ``kind`` file; an unknown kind is a PNG."""
+    import io
+
+    from PIL import Image
+
+    kind = kind if kind in EXPORT_FORMATS else "png"
+    quality = max(1, min(100, int(quality)))
+    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    dpi = (PRINT_DPI, PRINT_DPI)
+    buf = io.BytesIO()
+    if kind == "jpg":
+        image.save(buf, "JPEG", quality=quality, subsampling=0 if quality >= 90 else 2, optimize=True, dpi=dpi)
+    elif kind == "webp":
+        image.save(buf, "WEBP", quality=quality, lossless=quality >= 100, method=4)
+    elif kind == "tiff":
+        image.save(buf, "TIFF", compression="tiff_lzw", dpi=dpi)
+    elif kind == "bmp":
+        image.save(buf, "BMP")
+    elif kind == "pdf":
+        image.save(buf, "PDF", resolution=float(PRINT_DPI))
+    else:
+        image.save(buf, "PNG", compress_level=3, dpi=dpi)
+    return buf.getvalue()
 
 
 # ----- looks taken from the covers made so far (a starting point; every knob stays editable) -----
@@ -360,4 +390,5 @@ def schema() -> dict:
     fx["groups"] = [g for g in fx["groups"] if g["id"] not in EXCLUDED_FX_GROUPS]
     fx["fields"] = {k: v for k, v in fx["fields"].items() if v["group"] not in EXCLUDED_FX_GROUPS}
     return {"defaults": default_settings(), "fields": FIELDS, "groups": GROUPS, "fx": fx, "presets": PRESETS,
-            "sizes": list(EXPORT_SIZES)}
+            "sizes": list(EXPORT_SIZES),
+            "formats": [{"id": k, **v} for k, v in EXPORT_FORMATS.items()]}

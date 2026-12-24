@@ -1006,5 +1006,7 @@ body.is-edit-video .lyric-only, body.is-edit-video #btnRealign { display: none !
 .cover-colors { display: flex; gap: 14px; margin: 8px 0; font-size: 11px; color: var(--text-muted); }
 .cover-colors input[type="color"] { vertical-align: middle; width: 34px; height: 22px; padding: 0; border: 1px solid var(--border-color); background: none; }
 .cover-export-row { display: flex; gap: 8px; margin: 8px 0; }
+.cover-quality { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 8px; }
+.cover-quality input { flex: 1; }
 .covers-layout .control-panel { overflow-y: auto; }
 .covers-layout [hidden] { display: none !important; }

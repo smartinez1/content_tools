@@ -172,28 +172,34 @@ def covers_preview(payload: dict = Body(...)):
 
 @router.post("/api/covers/export")
 def covers_export(payload: dict = Body(...)):
-    """Render the cover at full size and save it (PNG or JPEG) beside the song's exports, with its settings next to it
-    so it can be re-opened and tweaked."""
+    """Render the cover at full size and save it (``format``: png, jpg, webp, tiff, bmp or pdf; ``quality`` 1-100 for jpg
+    and webp) beside the song's exports, with its settings next to it so it can be re-opened and tweaked."""
     src = _source(payload.get("path"))
     settings = covers.normalise(payload.get("settings"))
-    kind = "jpg" if str(payload.get("format")) == "jpg" else "png"
+    kind = str(payload.get("format"))
+    kind = kind if kind in covers.EXPORT_FORMATS else "png"
+    try:
+        quality = max(1, min(100, int(payload.get("quality") or 95)))
+    except (TypeError, ValueError):
+        quality = 95
     base = re.sub(r'[\\/:*?"<>|]+', "", str(payload.get("name") or "").strip()) or f"{src.stem} - cover"
     folder = _export_dir(payload.get("song"))
     folder.mkdir(parents=True, exist_ok=True)
-    out = folder / f"{base}.{kind}"
+    out = folder / f"{base}.{covers.EXPORT_FORMATS[kind]['ext']}"
     if out.exists():
         ui._trash(out)
     image = _loaded(src, covers._hex_bgr(settings["bg"], "#000000"))
     frame = covers.render_cover(image, settings, settings["size"], _logo_for(settings))
     scratch = out.with_name(f"{out.stem}.part{out.suffix}")
     try:
-        scratch.write_bytes(covers.encode(frame, kind, 95))
+        scratch.write_bytes(covers.encode(frame, kind, quality))
         os.replace(scratch, out)
     finally:
         scratch.unlink(missing_ok=True)
     sidecar = out.with_suffix(".cover.json")
     sidecar.write_text(json.dumps({"source": _rel(src), "settings": settings}, indent=2), encoding="utf-8")
-    return {"path": _rel(out), "name": out.name, "size": settings["size"], "folder": _rel(folder)}
+    return {"path": _rel(out), "name": out.name, "size": settings["size"], "folder": _rel(folder), "format": kind,
+            "size_mb": round(out.stat().st_size / 1e6, 2)}
 
 
 @router.get("/api/covers/settings")

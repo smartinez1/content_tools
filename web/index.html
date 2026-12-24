@@ -841,8 +841,9 @@
         <input type="text" id="coverName" class="text-input" spellcheck="false" placeholder="my cover">
         <div class="cover-export-row">
           <select id="coverSize" class="full-select" title="Side of the square"></select>
-          <select id="coverFormat" class="full-select"><option value="png">PNG</option><option value="jpg">JPEG</option></select>
+          <select id="coverFormat" class="full-select" title="File type"><option value="png">PNG</option><option value="jpg">JPEG</option></select>
         </div>
+        <label class="cover-quality" id="coverQualityRow" hidden>Quality <input id="coverQuality" type="range" min="50" max="100" step="1" value="95"> <span id="coverQualityVal">95</span></label>
         <p class="fx-note" id="coverWhere"></p>
         <div class="action-buttons-column"><button id="btnCoverExport" class="btn-primary" type="button">&#128190; Save the cover</button></div>
         <p class="job-message" id="coverExportMsg"></p>

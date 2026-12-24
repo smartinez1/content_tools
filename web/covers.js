@@ -244,6 +244,20 @@
     }));
   }
 
+  // the file types come from the server; quality only shows for the ones where it matters (jpeg, webp)
+  function buildFormats() {
+    const keep = els.format.value;
+    els.format.replaceChildren(...schema.formats.map((f) => el("option", { value: f.id, textContent: f.label })));
+    els.format.value = schema.formats.some((f) => f.id === keep) ? keep : "png";
+    showQuality();
+  }
+
+  function showQuality() {
+    const f = schema.formats.find((x) => x.id === els.format.value);
+    els.qualityRow.hidden = !(f && f.quality);
+    els.qualityVal.textContent = Number(els.quality.value) >= 100 && els.format.value === "webp" ? "100 (lossless)" : els.quality.value;
+  }
+
   function buildSizes() {
     const sizes = [...new Set([...schema.sizes, schema.defaults.size])].sort((a, b) => a - b);
     els.size.replaceChildren(...sizes.map((s) => el("option", { value: String(s), textContent: `${s} × ${s}` })));
@@ -331,9 +345,9 @@
     try {
       const done = await api("/api/covers/export", {
         method: "POST",
-        body: { path: picture, settings: state, name: els.name.value.trim(), format: els.format.value, song: songId() },
+        body: { path: picture, settings: state, name: els.name.value.trim(), format: els.format.value, quality: Number(els.quality.value), song: songId() },
       });
-      els.exportMsg.textContent = `Saved ${done.path} (${done.size} × ${done.size}).`;
+      els.exportMsg.textContent = `Saved ${done.path} (${done.size} × ${done.size}, ${done.size_mb} MB).`;
       loadSources();
     } catch (err) {
       els.exportMsg.textContent = `Error: ${err.message}`;
@@ -366,6 +380,8 @@
     els.titleColor.addEventListener("input", () => { state.title_color = els.titleColor.value; schedule(); });
     els.bg.addEventListener("input", () => { state.bg = els.bg.value; schedule(); });
     els.fxOn.addEventListener("change", () => { state.fx.enabled = els.fxOn.checked; schedule(0); });
+    els.format.addEventListener("change", () => { showQuality(); try { localStorage.setItem("ct.cover.format", els.format.value); } catch (_) { /* ignore */ } });
+    els.quality.addEventListener("input", showQuality);
     els.size.addEventListener("change", () => { state.size = Number(els.size.value); remember(); });
     els.btnReset.addEventListener("click", () => {
       const keep = { title: state.title, name: state.name, size: state.size };
@@ -399,6 +415,8 @@
     buildFx();
     buildPresets();
     buildSizes();
+    buildFormats();
+    try { const f = localStorage.getItem("ct.cover.format"); if (f && schema.formats.some((x) => x.id === f)) { els.format.value = f; showQuality(); } } catch (_) { /* ignore */ }
     sync();
     whereNote();
     if (last && sources.some((s) => s.path === last)) {
@@ -414,7 +432,7 @@
       btnPick: "btnCoverPick", file: "coverFile", btnRefresh: "btnCoverRefresh", btnHold: "btnCoverHold",
       presets: "coverPresets", presetNote: "coverPresetNote", title: "coverTitle", project: "coverProject", projectColor: "coverProjectColor", titleColor: "coverTitleColor", bg: "coverBg",
       own: "coverOwn", fx: "coverFx", fxOn: "coverFxOn", btnReset: "btnCoverReset", name: "coverName", size: "coverSize",
-      format: "coverFormat", where: "coverWhere", btnExport: "btnCoverExport", exportMsg: "coverExportMsg",
+      format: "coverFormat", quality: "coverQuality", qualityRow: "coverQualityRow", qualityVal: "coverQualityVal", where: "coverWhere", btnExport: "btnCoverExport", exportMsg: "coverExportMsg",
     };
     for (const [k, id] of Object.entries(ids)) els[k] = $(id);
     if (!els.stage) return;
