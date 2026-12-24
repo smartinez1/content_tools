@@ -56,6 +56,7 @@ from lyrics_sync import (
     render,
     safe_area_frame,
     safe_area_style,
+    transcribe_lyrics,
 )
 from video_fx import (
     AestheticConfig,
@@ -873,8 +874,8 @@ def start_align(payload: dict = Body(...)):
     lyrics_path = song.lyrics
     wav = song.master
     problems = []
-    if not lyrics_path:
-        problems.append("no lyrics yet (add them in the Songs tab)")
+    # lyrics are optional: with them Whisper aligns exactly that text, without them it listens and writes the lyrics
+    language = str(payload.get("language") or "es")[:8]
     if not video:
         problems.append(f"no {FORMATS[fmt]['label']} video (add one in the Songs tab)")
     if not video and not wav:
@@ -890,20 +891,26 @@ def start_align(payload: dict = Body(...)):
         job.status = "running"
         job.message = "Loading audio & Whisper model..."
         try:
-            lines = parse_lyrics(lyrics_path)
-            if not lines:
-                raise RuntimeError(
-                    f"'{lyrics_path.name}' has no lyric lines. Lines must be under a [Section] header."
-                )
+            lines = parse_lyrics(lyrics_path) if lyrics_path else None
+            if lyrics_path and not lines:
+                raise RuntimeError(f"'{lyrics_path.name}' has no lyric lines.")
             audio = video
             if not video or not has_audio(video):
                 if not wav:
                     raise RuntimeError("Video has no audio and no WAV master found.")
                 audio = wav
 
-            job.message = "Aligning words with Whisper..."
             job.progress = 25.0
-            aligned = align_lyrics(audio, lines, model_size="small", language="es")
+            if lines:
+                job.message = "Aligning words with Whisper..."
+                aligned = align_lyrics(audio, lines, model_size="small", language=language)
+            else:
+                job.message = "No lyrics: Whisper is listening and writing them..."
+                aligned = transcribe_lyrics(audio, model_size="small", language=language)
+                # keep what it heard as the song's lyrics, so they can be corrected and aligned again
+                target = song.folder / f"{song.name}.txt"
+                target.write_text("\n".join(line["text"] for line in aligned) + "\n", encoding="utf-8")
+                song.data["lyrics"] = song.rel(target)
             timings_path = song.timings_path
             timings_path.write_text(json.dumps(aligned, ensure_ascii=False, indent=2), encoding="utf-8")
             if vid:

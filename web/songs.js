@@ -14,6 +14,7 @@
     secVersions: $("songsSecVersions"), versions: $("songsVersions"), verLabel: $("verLabel"), verBpm: $("verBpm"),
     verSemis: $("verSemis"), btnVerPick: $("btnVerPick"), verFile: $("verFile"), verDrop: $("verDrop"), verNote: $("verNote"), nvVersion: $("nvVersion"),
     secLyrics: $("songsSecLyrics"), lyrics: $("songsLyrics"), btnLyrics: $("btnSongsSaveLyrics"), lyricsNote: $("songsLyricsNote"),
+    btnLyricsFile: $("btnSongsLyricsFile"), lyricsFile: $("songsLyricsFile"),
     secVideos: $("songsSecVideos"), videos: $("songsVideos"),
     nvFormat: $("nvFormat"), nvKind: $("nvKind"), nvTag: $("nvTag"), nvSource: $("nvSource"), nvLook: $("nvLook"),
     btnNewVideo: $("btnNewVideo"), nvNote: $("nvNote"),
@@ -632,6 +633,14 @@
     ["dragleave", "drop"].forEach((ev) => els.inboxDrop.addEventListener(ev, (e) => { e.preventDefault(); els.inboxDrop.classList.remove("over"); }));
     els.inboxDrop.addEventListener("drop", (e) => inboxUploadAll([...e.dataTransfer.files]));
     els.release.addEventListener("change", () => detail && mutate(() => api(`/api/library/songs/${q(detail.id)}`, { method: "PATCH", body: { release_text: els.release.value } })));
+    els.btnLyricsFile.addEventListener("click", () => els.lyricsFile.click());
+    els.lyricsFile.addEventListener("change", async () => {
+      const file = els.lyricsFile.files[0];
+      els.lyricsFile.value = "";
+      if (!file || !detail) return;
+      els.lyrics.value = await file.text();
+      els.btnLyrics.click(); // saves it, so the file is what Whisper aligns next
+    });
     els.btnLyrics.addEventListener("click", async () => {
       if (!detail) return;
       try {

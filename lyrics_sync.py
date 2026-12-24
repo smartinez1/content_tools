@@ -196,6 +196,10 @@ def parse_lyrics(path: Path) -> list[str]:
 
     sections: dict[str, list[str]] = {}
     current = None
+    if not re.search(r"(?m)^\s*\[[^\]]+\]\s*$", body):
+        # "just the lyrics": no [Section] headers at all, so every line is a lyric line
+        current = "lyrics"
+        sections[current] = []
     for raw_line in body.splitlines():
         line = raw_line.strip()
         if not line:
@@ -376,6 +380,36 @@ def align_lyrics(audio: Path, lines: list[str], model_size: str, language: str):
     if result is None:
         raise RuntimeError("Whisper alignment failed. Try a larger model (e.g. --model medium).")
     return group_words_by_line(result, lines)
+
+
+def lines_from_result(result) -> list[dict]:
+    """Timings (same shape as ``group_words_by_line``) from a Whisper result's own segments: one line per segment."""
+    lines = []
+    for seg in result.segments:
+        words = [{"text": w.word.strip(), "start": float(w.start), "end": float(w.end)}
+                 for w in seg.words if w.word.strip()]
+        if not words:
+            continue
+        lines.append({"text": " ".join(w["text"] for w in words), "start": words[0]["start"],
+                      "end": words[-1]["end"], "words": words})
+    return lines
+
+
+def transcribe_lyrics(audio: Path, model_size: str, language: str | None):
+    """No lyrics given: let Whisper listen and write them. ``language`` None or "auto" = detect it. Returns timings."""
+    put_ffmpeg_on_path()
+    try:
+        import stable_whisper
+    except ImportError:
+        sys.exit("stable-ts is not installed. Run: pip install stable-ts faster-whisper")
+
+    model = stable_whisper.load_faster_whisper(model_size)
+    kwargs = {} if not language or language == "auto" else {"language": language}
+    result = model.transcribe(str(audio), word_timestamps=True, **kwargs)
+    lines = lines_from_result(result) if result is not None else []
+    if not lines:
+        raise RuntimeError("Whisper heard no words in this audio. Add the lyrics (Songs tab) so it can align them.")
+    return lines
 
 
 def ass_time(seconds: float) -> str:

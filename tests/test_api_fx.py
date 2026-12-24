@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -38,6 +39,59 @@ class TestAlignValidation(unittest.TestCase):
         detail = res.json()["detail"]
         self.assertIn("video (add one in the Songs tab)", detail)
         self.assertNotIn("no lyrics yet", detail)
+
+
+@unittest.skipIf(TestClient is None, "fastapi test client not available")
+class TestAlignWithoutLyrics(unittest.TestCase):
+    """Lyrics are optional: with them Whisper aligns that text, without them it listens and writes them."""
+
+    def _run(self, root, **calls):
+        client = TestClient(lyrics_sync_ui.app)
+        res = client.post("/api/align", json={"song_name": "song", "language": "ja"})
+        self.assertEqual(res.status_code, 200, res.text)
+        job = lyrics_sync_ui.jobs[res.json()["job_id"]]
+        for _ in range(100):
+            if job.status in ("completed", "failed"):
+                break
+            time.sleep(0.05)
+        return job
+
+    def test_a_song_without_lyrics_is_transcribed_and_the_lyrics_are_kept(self):
+        heard = [{"text": "hola mundo", "start": 1.0, "end": 2.0, "words": [
+            {"text": "hola", "start": 1.0, "end": 1.4}, {"text": "mundo", "start": 1.5, "end": 2.0}]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            song = add_song(root, "song", master=True, compose={"mobile": "108x192"})
+            stop = use_project(root)
+            try:
+                with mock.patch.object(lyrics_sync_ui, "transcribe_lyrics", return_value=heard) as heard_it, \
+                        mock.patch.object(lyrics_sync_ui, "align_lyrics") as aligned:
+                    job = self._run(root)
+                self.assertEqual(job.status, "completed", job.error)
+                aligned.assert_not_called()
+                self.assertEqual(heard_it.call_args.kwargs["language"], "ja")
+                saved = lyrics_sync_ui.song_or_404("song")
+                self.assertEqual(json.loads(saved.timings_path.read_text(encoding="utf-8"))[0]["text"], "hola mundo")
+                self.assertEqual(saved.lyrics.read_text(encoding="utf-8"), "hola mundo\n")
+            finally:
+                stop()
+        self.assertTrue(song)
+
+    def test_a_song_with_lyrics_is_aligned_to_exactly_that_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            add_song(root, "song", lyrics="just a line\n", master=True, compose={"mobile": "108x192"})
+            stop = use_project(root)
+            try:
+                with mock.patch.object(lyrics_sync_ui, "transcribe_lyrics") as heard_it, \
+                        mock.patch.object(lyrics_sync_ui, "align_lyrics", return_value=[{"text": "just a line", "start": 0, "end": 1, "words": []}]) as aligned:
+                    job = self._run(root)
+                self.assertEqual(job.status, "completed", job.error)
+                heard_it.assert_not_called()
+                self.assertEqual(aligned.call_args.args[1], ["just a line"])
+                self.assertEqual(aligned.call_args.kwargs["language"], "ja")
+            finally:
+                stop()
 
 
 @unittest.skipIf(TestClient is None, "fastapi test client not available")

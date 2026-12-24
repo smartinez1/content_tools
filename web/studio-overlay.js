@@ -471,7 +471,8 @@ function setupEventListeners() {
     if (!currentSong) return alert("Select a song first.");
     if (
       !confirm(
-        `Run Whisper alignment for "${currentSong}"?\n\n` +
+        `Run Whisper for "${currentSong}"?\n\n` +
+          "With lyrics it aligns them to the sound; without lyrics it listens and writes them. " +
           "This replaces the current line timings, including any manual edits " +
           "(the original alignment is kept once as a .bak file next to the lyrics .json)."
       )
@@ -480,7 +481,8 @@ function setupEventListeners() {
     }
     dirtySong = null; // discard unsaved edits; they would be overwritten anyway
     clearTimeout(saveTimer);
-    startJob("/api/align", { song_name: currentSong, format: FORMAT.id, video: currentVideo || undefined }, "Whisper Alignment", (job) => {
+    startJob("/api/align", { song_name: currentSong, format: FORMAT.id, video: currentVideo || undefined,
+      language: document.getElementById("alignLanguage")?.value || "es" }, "Whisper Alignment", (job) => {
       if (job.song_name === currentSong) selectSong(currentSong);
     });
   });

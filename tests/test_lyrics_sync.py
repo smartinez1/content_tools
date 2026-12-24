@@ -83,6 +83,32 @@ structure:
             temp_path.unlink()
 
 
+class TestJustTheLyrics(unittest.TestCase):
+    def test_lyrics_without_section_headers_are_all_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plain.txt"
+            path.write_text("first line\n\nsecond  line 12\nthird, line\n", encoding="utf-8")
+            self.assertEqual(parse_lyrics(path), ["first line", "second line", "third, line"])
+            # with headers nothing changes: text before the first header is still not a lyric
+            path.write_text("a title\n[Verse]\none\n", encoding="utf-8")
+            self.assertEqual(parse_lyrics(path), ["one"])
+
+    def test_a_whisper_result_becomes_timed_lines(self):
+        from types import SimpleNamespace as NS
+
+        from lyrics_sync import lines_from_result
+
+        def word(text, a, b):
+            return NS(word=text, start=a, end=b)
+
+        result = NS(segments=[NS(words=[word(" hola", 1.0, 1.4), word(" mundo", 1.5, 2.0)]), NS(words=[word(" ", 3, 4)]),
+                              NS(words=[word("adios", 5.0, 5.5)])])
+        lines = lines_from_result(result)
+        self.assertEqual([x["text"] for x in lines], ["hola mundo", "adios"])
+        self.assertEqual((lines[0]["start"], lines[0]["end"]), (1.0, 2.0))
+        self.assertEqual([w["text"] for w in lines[0]["words"]], ["hola", "mundo"])
+
+
 class TestBuildASS(unittest.TestCase):
     def setUp(self):
         self.lines = [

@@ -449,7 +449,7 @@ async function loadStudioSong(songName) {
       lineCount.textContent = "0 lines";
       songStatusBadge.textContent = "No timings (Align needed)";
       songStatusBadge.className = "status-badge warning";
-      linesList.innerHTML = '<div class="placeholder-msg">Click "Re-align" to sync lyrics with Whisper.</div>';
+      linesList.innerHTML = '<div class="placeholder-msg">Click "Re-align" to sync the lyrics with Whisper (or to let it write them if the song has none).</div>';
     }
   } catch (err) {
     timings = [];
