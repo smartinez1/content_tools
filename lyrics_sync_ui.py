@@ -56,6 +56,7 @@ from lyrics_sync import (
     render,
     safe_area_frame,
     safe_area_style,
+    shift_timings,
     transcribe_lyrics,
 )
 from video_fx import (
@@ -899,6 +900,14 @@ def start_align(payload: dict = Body(...)):
                 if not wav:
                     raise RuntimeError("Video has no audio and no WAV master found.")
                 audio = wav
+            # vocals alone (optional) are clearer to Whisper than the mix. They run on the master's clock, so the
+            # timings are moved back onto the video's (the master's time = the video's time + its lag).
+            shift = 0.0
+            if song.vocals:
+                audio = song.vocals
+                if video:
+                    job.message = "Lining the vocals up with the video..."
+                    shift = -routes_edit._master_lag(song, video)
 
             job.progress = 25.0
             if lines:
@@ -911,6 +920,7 @@ def start_align(payload: dict = Body(...)):
                 target = song.folder / f"{song.name}.txt"
                 target.write_text("\n".join(line["text"] for line in aligned) + "\n", encoding="utf-8")
                 song.data["lyrics"] = song.rel(target)
+            aligned = shift_timings(aligned, shift)
             timings_path = song.timings_path
             timings_path.write_text(json.dumps(aligned, ensure_ascii=False, indent=2), encoding="utf-8")
             if vid:

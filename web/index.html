@@ -510,6 +510,14 @@
           <button id="btnSongsLyricsFile" class="btn-secondary" type="button" title="Load a .txt file into the box">Upload .txt</button>
           <input id="songsLyricsFile" type="file" accept=".txt,text/plain" hidden>
         </div>
+        <div class="section-title"><span>Vocals only (optional)</span></div>
+        <p class="fx-note">Upload the song's vocals without the music, cut from the same start (0:00) and length as the master. Whisper then listens to the voice alone, which gives better timings than the full mix.</p>
+        <div id="songsVocals"></div>
+        <div class="stitch-folder-row">
+          <button id="btnSongsVocals" class="btn-secondary" type="button">Upload vocals</button>
+          <input id="songsVocalsFile" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a" hidden>
+        </div>
+        <div id="songsVocalsUploads" class="uploads"></div>
         <div class="control-group"><label for="songsLanguage">Language Whisper listens for</label>
           <select id="songsLanguage" class="text-input" title="Used when Whisper aligns the lyrics or writes them from the sound">
             <option value="es">Spanish (es)</option><option value="en">English (en)</option><option value="ja">Japanese (ja)</option>

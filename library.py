@@ -184,6 +184,11 @@ class Song:
     def master(self) -> Path | None:
         return self._existing("master")
 
+    @property
+    def vocals(self) -> Path | None:
+        """Optional: the song's vocals without the music, cut like the master (same start, same length)."""
+        return self._existing("vocals")
+
     def _master_stamp(self) -> str | None:
         m = self.master
         if not m:

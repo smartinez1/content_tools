@@ -103,6 +103,63 @@ class TestAlignWithoutLyrics(unittest.TestCase):
 
 
 @unittest.skipIf(TestClient is None, "fastapi test client not available")
+class TestAlignOnVocals(unittest.TestCase):
+    """An optional vocals-only file: Whisper listens to it instead of the video's sound."""
+
+    def test_vocals_are_uploaded_used_for_alignment_and_the_timings_follow_the_video(self):
+        line = {"text": "hola", "start": 10.0, "end": 11.0, "words": [{"text": "hola", "start": 10.0, "end": 11.0}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            add_song(root, "song", lyrics="hola\n", master=True, compose={"mobile": "108x192"})
+            stop = use_project(root)
+            try:
+                client = TestClient(lyrics_sync_ui.app)
+                self.assertIsNone(client.get("/api/library/songs/song").json()["vocals_file"])
+                res = client.put("/api/library/songs/song/upload", params={"role": "vocals", "filename": "any name.wav"},
+                                 content=(root / "songs" / "song" / "song.wav").read_bytes())
+                self.assertEqual(res.status_code, 200, res.text)
+                detail = res.json()
+                self.assertEqual(detail["vocals_file"]["name"], "song - vocals.wav")
+                self.assertTrue(detail["vocals"])
+                self.assertIsNone(detail["vocals_note"])  # same length as the master
+                self.assertEqual(client.put("/api/library/songs/song/upload", params={"role": "vocals", "filename": "x.mp4"},
+                                            content=b"x").status_code, 400)
+                with mock.patch.object(lyrics_sync_ui, "align_lyrics", return_value=[line]) as aligned, \
+                        mock.patch.object(lyrics_sync_ui.routes_edit, "_master_lag", return_value=0.5):
+                    res = client.post("/api/align", json={"song_name": "song"})
+                    job = lyrics_sync_ui.jobs[res.json()["job_id"]]
+                    for _ in range(100):
+                        if job.status in ("completed", "failed"):
+                            break
+                        time.sleep(0.05)
+                self.assertEqual(job.status, "completed", job.error)
+                self.assertEqual(Path(aligned.call_args.args[0]).name, "song - vocals.wav")
+                saved = json.loads(lyrics_sync_ui.song_or_404("song").timings_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved[0]["start"], 9.5)  # master time 10.0 is 9.5 s into the video
+                # removing the file sends Whisper back to the full mix
+                client.delete("/api/library/songs/song/files", params={"path": "song - vocals.wav"})
+                self.assertIsNone(client.get("/api/library/songs/song").json()["vocals_file"])
+            finally:
+                stop()
+
+    def test_vocals_that_do_not_match_the_master_length_are_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            song = add_song(root, "song", master=True)
+            stop = use_project(root)
+            try:
+                import routes_library
+                with mock.patch.object(routes_library, "_length_of", side_effect=lambda p: 200.0 if "vocals" in p.name else 60.0):
+                    (song.folder / "song - vocals.wav").write_bytes(b"x")
+                    song.data["vocals"] = "song - vocals.wav"
+                    song.save()
+                    note = TestClient(lyrics_sync_ui.app).get("/api/library/songs/song").json()["vocals_note"]
+                self.assertIn("200.0 s", note)
+            finally:
+                stop()
+
+
+@unittest.skipIf(TestClient is None, "fastapi test client not available")
 class TestAestheticsSchema(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(lyrics_sync_ui.app)

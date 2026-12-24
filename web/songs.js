@@ -13,6 +13,7 @@
     secMaster: $("songsSecMaster"), master: $("songsMaster"),
     secVersions: $("songsSecVersions"), versions: $("songsVersions"), verLabel: $("verLabel"), verBpm: $("verBpm"),
     verSemis: $("verSemis"), btnVerPick: $("btnVerPick"), verFile: $("verFile"), verDrop: $("verDrop"), verNote: $("verNote"), nvVersion: $("nvVersion"),
+    vocals: $("songsVocals"), btnVocals: $("btnSongsVocals"), vocalsFile: $("songsVocalsFile"), vocalsUploads: $("songsVocalsUploads"),
     secLyrics: $("songsSecLyrics"), lyrics: $("songsLyrics"), btnLyrics: $("btnSongsSaveLyrics"), lyricsNote: $("songsLyricsNote"),
     language: $("songsLanguage"), btnLyricsFile: $("btnSongsLyricsFile"), lyricsFile: $("songsLyricsFile"),
     secVideos: $("songsSecVideos"), videos: $("songsVideos"),
@@ -276,6 +277,7 @@
 
     // lyrics
     if (document.activeElement !== els.lyrics) els.lyrics.value = detail.lyrics_text || "";
+    renderVocals();
     els.language.value = detail.language || "es";
 
     // videos
@@ -515,6 +517,29 @@
     if (!confirm(`Move ${path} to the trash?`)) return;
     mutate(() => api(`/api/library/songs/${q(detail.id)}/files?path=${q(path)}`, { method: "DELETE" }));
   };
+  // optional vocals-only file: Whisper listens to it instead of the full mix
+  function renderVocals() {
+    const v = detail.vocals_file;
+    if (!v) {
+      els.vocals.replaceChildren(el("div", { className: "placeholder-msg", textContent: "No vocals: Whisper listens to the video's sound (the full mix)." }));
+      return;
+    }
+    const r = row(v.name, `${v.size_mb} MB · Whisper listens to these`,
+      btn("▶", "Play the vocals", () => play(mediaUrl(v.path))),
+      btn("✕", "Move to the trash (Whisper goes back to the full mix)", () => trash(v.path)));
+    els.vocals.replaceChildren(r, ...(detail.vocals_note
+      ? [el("p", { className: "fx-note", textContent: detail.vocals_note, style: "color: var(--accent-danger)" })] : []));
+  }
+
+  async function uploadVocals(file) {
+    if (!detail) return alert("Pick a song first.");
+    const url = (ow) => `/api/library/songs/${q(detail.id)}/upload?role=vocals&filename=${q(file.name)}${ow ? "&overwrite=true" : ""}`;
+    url.target = els.vocalsUploads;
+    await sendFile(file, url, "already exists. Replace it?", !!detail.vocals_file);
+    await loadLibrary();
+    setTimeout(() => els.vocalsUploads.replaceChildren(), 4000);
+  }
+
   function openEdit(path) {
     try { localStorage.setItem(`ct.edit.source.${detail.name}`, path); } catch (_) { /* ignore */ }
     document.querySelector('.tab-btn[data-tab="edit"]')?.click();
@@ -643,6 +668,11 @@
       els.lyrics.value = await file.text();
       els.btnLyrics.click(); // saves it, so the file is what Whisper aligns next
     });
+    els.btnVocals.addEventListener("click", () => {
+      if (detail?.vocals_file && !confirm("Replace the current vocals? The old file goes to the trash.")) return;
+      els.vocalsFile.click();
+    });
+    els.vocalsFile.addEventListener("change", () => { const f = els.vocalsFile.files[0]; els.vocalsFile.value = ""; if (f) uploadVocals(f); });
     els.btnLyrics.addEventListener("click", async () => {
       if (!detail) return;
       try {

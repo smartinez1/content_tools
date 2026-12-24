@@ -1,5 +1,6 @@
 """routes_library: routes of the content_tools web studio (registered by lyrics_sync_ui)."""
 
+import functools
 import os
 import re
 import shutil
@@ -167,6 +168,28 @@ def remove_song_video(song_id: str, vid: str):
     return _song_detail(song)
 
 
+def _vocals_note(song: library.Song) -> str | None:
+    """A warning when the vocals can't line up with the master (it should start together and last as long)."""
+    vocals, master = song.vocals, song.master
+    if not vocals or not master:
+        return None
+    a, b = _length_of(vocals), _length_of(master)
+    if a and b and abs(a - b) > 1.0:
+        return (f"The vocals last {a:.1f} s but the master {b:.1f} s. Export both from the same start (0:00) "
+                "and length, or the lyrics will land in the wrong place.")
+    return None
+
+
+@functools.lru_cache(maxsize=64)
+def _length_cached(path: str, size: int, mtime: int) -> float:
+    return media.duration(Path(path))
+
+
+def _length_of(path: Path) -> float:
+    st = path.stat()
+    return _length_cached(str(path), st.st_size, st.st_mtime_ns)
+
+
 def _song_detail(song: library.Song) -> dict:
     footage = [ui._file_row(song, p) for p in sorted(song.footage_dir.glob("*"))
                if p.is_file() and p.suffix.lower() in library.VIDEO_EXTS and ".part." not in p.name
@@ -195,6 +218,9 @@ def _song_detail(song: library.Song) -> dict:
         "aliases": song.data.get("aliases") or [],
         "master_file": ui._file_row(song, song.master) if song.master else None,
         "lyrics_text": lyrics_text,
+        "vocals": bool(song.vocals),
+        "vocals_file": ui._file_row(song, song.vocals) if song.vocals else None,
+        "vocals_note": _vocals_note(song),
         "language": song.data.get("language") or DEFAULT_LANGUAGE,
         "footage": footage,
         "oto": oto,
@@ -317,13 +343,17 @@ def _unique_target(song: library.Song, role: str, filename: str, label: str | No
         if ext not in library.AUDIO_EXTS:
             raise HTTPException(status_code=400, detail="The master must be an audio file (wav, mp3, flac, m4a).")
         return song.folder / f"{song.name}{ext}"
+    if role == "vocals":
+        if ext not in library.AUDIO_EXTS:
+            raise HTTPException(status_code=400, detail="The vocals must be an audio file (wav, mp3, flac, m4a).")
+        return song.folder / f"{song.name} - vocals{ext}"
     if ext not in library.VIDEO_EXTS:
         raise HTTPException(status_code=400, detail="That is not a video file.")
     if role == "oto":
         return song.oto_dir / name
     if role == "footage":
         return song.footage_dir / name
-    raise HTTPException(status_code=400, detail="role must be master, version, footage or oto")
+    raise HTTPException(status_code=400, detail="role must be master, vocals, version, footage or oto")
 
 
 def _version_fields(label, bpm, semitones) -> tuple[str, float, int]:
@@ -361,6 +391,8 @@ def _place(song: library.Song, role: str, target: Path, version: tuple | None = 
     """Common bookkeeping once a file sits at ``target``."""
     if role == "master":
         song.data["master"] = song.rel(target)
+    elif role == "vocals":
+        song.data["vocals"] = song.rel(target)
     elif role == "version" and version:
         _register_version(song, target, *version)
     song.save()
@@ -513,7 +545,7 @@ def trash_song_file(song_id: str, path: str):
         raise HTTPException(status_code=404, detail="File not found in the song.")
     rel = song.rel(target)
     ui._trash(target)
-    for key in ("master", "lyrics", "timings"):
+    for key in ("master", "vocals", "lyrics", "timings"):
         if song.data.get(key) == rel:
             song.data[key] = None
     for v in song.videos():
