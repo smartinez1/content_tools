@@ -194,21 +194,27 @@ function renderStudioVersion() {
   sel.replaceChildren(new Option("Original", ""), ...list.map((x) => new Option(`${x.label} · ${x.bpm} BPM · ${x.semitones > 0 ? "+" : ""}${x.semitones} st`, x.id)));
   sel.value = v.version || "";
   const ver = versionOf(v);
-  document.getElementById("studioVersionNote").textContent = ver && ver.ratio
+  document.getElementById("studioBakedRow").hidden = !ver;
+  document.getElementById("studioBaked").checked = !!(ver && v.version_baked);
+  document.getElementById("studioVersionNote").textContent = ver && ver.ratio && v.version_baked
+    ? `The picture is already at ${ver.bpm} BPM, so it keeps its own speed and sound. Only the lyrics (timed on the original-speed vocals) are sped up by x${ver.ratio.toFixed(3)}. Align the lyrics from the vocals or master, not from this video. The live stage still shows the unwarped lyric timing; check a preview.`
+    : ver && ver.ratio
     ? `Renders and previews play at ${ver.bpm} BPM (x${ver.ratio.toFixed(3)}) with this version's sound; the frame slider, line editor and effect frames still show the original timing.`
     : "Renders play the original master.";
 }
-document.getElementById("studioVersion").addEventListener("change", async (e) => {
+document.getElementById("studioBaked").addEventListener("change", (e) => patchStudioVersion({ version_baked: e.target.checked }));
+document.getElementById("studioVersion").addEventListener("change", (e) => patchStudioVersion({ version: e.target.value || null }));
+async function patchStudioVersion(body) {
   const v = selectedVideo();
   if (!v) return;
   try {
     const r = await fetch(`/api/library/songs/${encodeURIComponent(currentSong)}/videos/${encodeURIComponent(v.id)}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: e.target.value || null }),
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
   } catch (err) { alert(err.message); }
   await window.reloadSongs(currentSong, v.id);
-});
+}
 
 async function fetchLibrary() {
   const res = await fetch("/api/library");

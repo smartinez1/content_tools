@@ -269,6 +269,11 @@ def _studio_warp(song: library.Song, vid: dict | None, video: Path) -> dict | No
     ver = song.video_version(vid)
     if ver is None:
         raise HTTPException(status_code=400, detail="That song version can't be used (its file or the song's tempo is missing).")
+    if song.video_version_baked(vid):
+        # the picture is already at the version's tempo: keep it and its sound, only the lyrics (timed on the
+        # original-speed vocals) are sped up, and they are placed against the version, not the master
+        return {"ratio": ver["ratio"], "baked": True, "audio": None, "start": 0.0,
+                "lag": routes_edit._version_lag(song, video, ver), "version": ver}
     if song.master is None:
         raise HTTPException(status_code=400, detail="A song version needs the original master to be placed against.")
     lag = routes_edit._master_lag(song, video)
@@ -276,9 +281,16 @@ def _studio_warp(song: library.Song, vid: dict | None, video: Path) -> dict | No
             "fps": editor.probe(video)["fps"], "version": ver}
 
 
-def _warped_ass(aligned: list, style: CaptionStyle, ratio: float, shift: float = 0.0) -> tuple[list, CaptionStyle]:
-    """Timings and style for a warped video: lines move to output time, the style's offset becomes 0."""
-    lines = warp_timings(aligned, float(style.time_offset) - shift, ratio)
+def _warped_ass(aligned: list, style: CaptionStyle, warp: dict, shift: float = 0.0) -> tuple[list, CaptionStyle]:
+    """Timings and style for a warped video: lines move to output time, the style's offset becomes 0.
+    For a picture that is already at the version's tempo the lines are on the original clock, so the
+    video's offset, the preview start and the version's lag count in output seconds."""
+    ratio = warp["ratio"]
+    if warp.get("baked"):
+        offset = (float(style.time_offset) - shift - float(warp.get("lag") or 0.0)) * ratio
+    else:
+        offset = float(style.time_offset) - shift
+    lines = warp_timings(aligned, offset, ratio)
     style.time_offset = 0.0
     return lines, style
 
@@ -877,10 +889,11 @@ def start_align(payload: dict = Body(...)):
     lyrics_path = song.lyrics
     wav = song.master
     vocals = song.vocals
+    baked = song.video_version_baked(vid)  # its sound is at the version's tempo: Whisper must not listen to it
     problems = []
     # lyrics are optional: with them Whisper aligns exactly that text, without them it listens and writes the lyrics
     language = str(payload.get("language") or song.data.get("language") or "es")[:8]
-    if not (vocals or wav or (video and has_audio(video))):
+    if not (vocals or wav or (video and not baked and has_audio(video))):
         problems.append("no audio to listen to (add the song's vocals or master in the Songs tab, or a video with sound)")
     if problems:
         raise HTTPException(status_code=422, detail="Cannot align '" + song_name + "': " + "; ".join(problems) + ".")
@@ -897,14 +910,14 @@ def start_align(payload: dict = Body(...)):
             if lyrics_path and not lines:
                 raise RuntimeError(f"'{lyrics_path.name}' has no lyric lines.")
             audio = video
-            if not video or not has_audio(video):
+            if not video or baked or not has_audio(video):
                 audio = wav or vocals
             # vocals alone (optional) are clearer to Whisper than the mix. They run on the master's clock, so with a
             # video the timings are moved back onto the video's (the master's time = the video's time + its lag).
             shift = 0.0
             if vocals:
                 audio = vocals
-                if video:
+                if video and not baked:
                     job.message = "Lining the vocals up with the video..."
                     shift = -routes_edit._master_lag(song, video)
 
@@ -922,7 +935,7 @@ def start_align(payload: dict = Body(...)):
             aligned = shift_timings(aligned, shift)
             timings_path = song.timings_path
             timings_path.write_text(json.dumps(aligned, ensure_ascii=False, indent=2), encoding="utf-8")
-            if vid:
+            if vid and not baked:  # a sped-up picture's clock isn't the one the timings are on
                 song.data["timings_ref"] = vid["id"]  # the video these timings were measured on
             song.data["timings"] = song.rel(timings_path)
             song.save()
@@ -1008,8 +1021,8 @@ def start_preview(payload: dict = Body(...)):
             aligned = json.loads(timings_path.read_text(encoding="utf-8"))
             total_dur = get_duration(video)
             if warp:
-                aligned, style = _warped_ass(aligned, style, warp["ratio"], start_sec)
-                total_dur = duration_sec / warp["ratio"]
+                aligned, style = _warped_ass(aligned, style, warp, start_sec)
+                total_dur = duration_sec if warp.get("baked") else duration_sec / warp["ratio"]
             ass_text = build_ass(
                 aligned, total_dur, width=ref[0], height=ref[1],
                 style=safe_area_style(style, safe_area, ref),
@@ -1128,8 +1141,8 @@ def start_render(payload: dict = Body(...)):
             aligned = json.loads(timings_path.read_text(encoding="utf-8"))
             total_dur = get_duration(video)
             if warp:
-                aligned, style = _warped_ass(aligned, style, warp["ratio"])
-                total_dur = total_dur / warp["ratio"]
+                aligned, style = _warped_ass(aligned, style, warp)
+                total_dur = total_dur if warp.get("baked") else total_dur / warp["ratio"]
             ass_text = build_ass(
                 aligned, total_dur, width=ref[0], height=ref[1],
                 style=safe_area_style(style, safe_area, ref),

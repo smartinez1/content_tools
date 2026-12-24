@@ -43,6 +43,7 @@ def _video_row(song: library.Song, v: dict) -> dict:
         "label": f"{song.name} · {FORMATS[v['format']]['label'].split()[0].lower()} · {v['tag']}",
         "look": ui.look_of(v, v["format"]), "has_look": bool(v.get("look")),
         "time_offset": v.get("time_offset", 0.0), "version": song.video_version_id(v),
+        "version_baked": song.video_version_baked(v),
         "export": ui._file_row(song, out) if out else None,
     }
 
@@ -122,6 +123,16 @@ def patch_song_video(song_id: str, vid: str, payload: dict = Body(...)):
         if wanted and song.version(wanted) is None:
             raise HTTPException(status_code=404, detail="That song version does not exist.")
         song.set_video_version(v, wanted)
+    if "version_baked" in payload:
+        baked = bool(payload.get("version_baked"))
+        if baked and v.get("kind") == "edit":
+            raise HTTPException(status_code=400, detail="Only lyric videos can be flagged as already sped up.")
+        if baked and not song.video_version_id(v):
+            raise HTTPException(status_code=400, detail="Pick the song version first.")
+        if baked:
+            v["version_baked"] = True
+        else:
+            v.pop("version_baked", None)
     if payload.get("tag") and library.slug_tag(payload["tag"]) != v["tag"]:
         new_tag = library.slug_tag(payload["tag"])
         if song.video_export(v):

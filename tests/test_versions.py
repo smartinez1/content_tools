@@ -329,6 +329,43 @@ class TestStudioWithAVersion(VersionBase):
         found = editor.find_in_master(self.song.version_file(version), out, seconds=2.0)
         self.assertAlmostEqual(found["position"], 2.5 / RATIO, delta=0.15)
 
+    def test_a_picture_already_at_the_versions_speed_is_not_sped_up_again(self):
+        import json
+
+        version = self.make_version()
+        song = library.Library(self.root).get("song")
+        # a stitched video that was already cut at the version's tempo: 4 s of the version's own sound
+        slice_wav = self.root / "slice.wav"
+        ffmpeg("-i", self.song.version_file(version), "-t", "4", slice_wav)
+        make_video(self.root / "pic.mp4", "108x192", seconds=4, rate=15)
+        src = self.song.footage_dir / "Compose.mp4"
+        ffmpeg("-i", self.root / "pic.mp4", "-i", slice_wav, "-map", "0:v", "-map", "1:a",
+               "-c:v", "copy", "-c:a", "aac", "-shortest", src)
+        v = song.ensure_default_video("mobile")
+        song.set_video_source(v, "footage/Compose.mp4")
+        song.timings_path.write_text(json.dumps(DEFAULT_LINES), encoding="utf-8")
+        song.data["timings"] = song.rel(song.timings_path)
+        song.save()
+        url = "/api/library/songs/song/videos/mobile-main"
+        self.assertEqual(self.client.patch(url, json={"version_baked": True}).status_code, 400)  # no version yet
+        self.client.patch(url, json={"version": "sped-up"})
+        r = self.client.patch(url, json={"version_baked": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["video"]["version_baked"])
+        with unittest.mock.patch.object(lyrics_sync_ui.routes_edit, "_version_lag", return_value=0.0):
+            r = self.client.post("/api/render", json={"song_name": "song", "video": "mobile-main", "lofi_mode": False,
+                                                        "safe_area": False})
+            job = self.wait(r.json()["job_id"])
+        self.assertEqual(job["status"], "completed", job.get("message"))
+        out = self.song.folder / "exports" / "mobile" / "song - lyrics.mp4"
+        self.assertAlmostEqual(editor.probe(out)["duration"], 4.0, delta=0.3)  # not 4 / ratio
+        ass = (self.song.folder / "exports" / "mobile" / "song - lyrics.ass").read_text()
+        self.assertIn("Dialogue: 0,0:00:00.01,", ass)  # the line at 0.2 s of the original plays at 0.16 s
+        # choosing the original again clears the flag
+        self.client.patch(url, json={"version": None})
+        self.assertFalse(library.Library(self.root).get("song").video_version_baked(
+            library.Library(self.root).get("song").video("mobile-main")))
+
     def test_a_missing_version_fails_early(self):
         song = library.Library(self.root).get("song")
         v = song.ensure_default_video("mobile")

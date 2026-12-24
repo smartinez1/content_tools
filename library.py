@@ -433,6 +433,15 @@ class Song:
             v.setdefault("edit", {})["version"] = vid
         else:
             v["version"] = vid
+            if not vid:
+                v.pop("version_baked", None)
+
+    @staticmethod
+    def video_version_baked(v: dict | None) -> bool:
+        """A lyric video whose picture was already sped up to its version outside the app (the Oto stitch of
+        pieces that are already at the new tempo): the version names its tempo and sound, but the picture must
+        not be warped again. Its lyrics still are, because they are timed on the original-speed vocals."""
+        return bool(v and v.get("kind") != "edit" and v.get("version") and v.get("version_baked"))
 
     def video_version(self, v: dict | None) -> dict | None:
         """The version a video plays (``None`` = the original master)."""
@@ -516,7 +525,8 @@ class Song:
             "clips": len(self.clips()),
             "videos": [{"id": v.get("id"), "tag": v.get("tag"), "format": v.get("format"), "kind": v.get("kind"),
                         "source": bool(self.video_source(v)), "rendered": bool(self.video_export(v)),
-                        "has_look": bool(v.get("look")), "version": self.video_version_id(v), "reference": self.is_reference(v),
+                        "has_look": bool(v.get("look")), "version": self.video_version_id(v),
+                        "version_baked": self.video_version_baked(v), "reference": self.is_reference(v),
                         "path": v.get("source")}
                        for v in self.videos()],
             "untracked": len(self.untracked_footage()),

@@ -954,7 +954,7 @@ def render(
     video_args = video_encode_args(encode_profile) or [
         "-c:v", "libx264", "-preset", "fast", "-crf", "20",
     ]
-    if warp:
+    if warp and not warp.get("baked"):
         ratio = float(warp["ratio"])
         offset = float(preview[0]) if preview else 0.0
         out_len = (float(preview[1]) if preview else max(0.0, get_duration(video))) / ratio

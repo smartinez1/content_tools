@@ -254,6 +254,25 @@ def _master_lag(owner: library.Song, source: Path | None = None) -> float:
     return value
 
 
+def _version_lag(owner: library.Song, source: Path, ver: dict) -> float:
+    """How much later the song version plays the song than a video that is already at that tempo: the
+    version's time = the video's time + this. Measured once per video and version, cached in song.json."""
+    version = ver["file"]
+    key = [version.name, source.name, version.stat().st_size, source.stat().st_size]
+    slot, name = owner.data.setdefault("master_lags", {}), f"{owner.rel(source)}@{ver['id']}"
+    cached = slot.get(name)
+    if isinstance(cached, dict) and cached.get("key") == key:
+        return float(cached.get("value", 0.0))
+    try:
+        found = estimate_offset(source, version)
+    except RuntimeError:
+        return 0.0
+    value = found["offset"] if found["confidence"] >= 0.15 and abs(found["offset"]) <= ui.MAX_TIME_OFFSET else 0.0
+    slot[name] = {"key": key, "value": value}
+    owner.save()
+    return value
+
+
 def _edit_prepare(owner: library.Song, src: Path, info: dict, s: dict, scratch: Path, *,
                   start: float | None = None, length: float | None = None) -> dict:
     """Everything an export or a preview needs besides the picture maths: the song position (for the
