@@ -875,7 +875,7 @@ def start_align(payload: dict = Body(...)):
     wav = song.master
     problems = []
     # lyrics are optional: with them Whisper aligns exactly that text, without them it listens and writes the lyrics
-    language = str(payload.get("language") or "es")[:8]
+    language = str(payload.get("language") or song.data.get("language") or "es")[:8]
     if not video:
         problems.append(f"no {FORMATS[fmt]['label']} video (add one in the Songs tab)")
     if not video and not wav:

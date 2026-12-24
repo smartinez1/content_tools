@@ -14,7 +14,7 @@
     secVersions: $("songsSecVersions"), versions: $("songsVersions"), verLabel: $("verLabel"), verBpm: $("verBpm"),
     verSemis: $("verSemis"), btnVerPick: $("btnVerPick"), verFile: $("verFile"), verDrop: $("verDrop"), verNote: $("verNote"), nvVersion: $("nvVersion"),
     secLyrics: $("songsSecLyrics"), lyrics: $("songsLyrics"), btnLyrics: $("btnSongsSaveLyrics"), lyricsNote: $("songsLyricsNote"),
-    btnLyricsFile: $("btnSongsLyricsFile"), lyricsFile: $("songsLyricsFile"),
+    language: $("songsLanguage"), btnLyricsFile: $("btnSongsLyricsFile"), lyricsFile: $("songsLyricsFile"),
     secVideos: $("songsSecVideos"), videos: $("songsVideos"),
     nvFormat: $("nvFormat"), nvKind: $("nvKind"), nvTag: $("nvTag"), nvSource: $("nvSource"), nvLook: $("nvLook"),
     btnNewVideo: $("btnNewVideo"), nvNote: $("nvNote"),
@@ -276,6 +276,7 @@
 
     // lyrics
     if (document.activeElement !== els.lyrics) els.lyrics.value = detail.lyrics_text || "";
+    els.language.value = detail.language || "es";
 
     // videos
     renderVideos();
@@ -633,6 +634,7 @@
     ["dragleave", "drop"].forEach((ev) => els.inboxDrop.addEventListener(ev, (e) => { e.preventDefault(); els.inboxDrop.classList.remove("over"); }));
     els.inboxDrop.addEventListener("drop", (e) => inboxUploadAll([...e.dataTransfer.files]));
     els.release.addEventListener("change", () => detail && mutate(() => api(`/api/library/songs/${q(detail.id)}`, { method: "PATCH", body: { release_text: els.release.value } })));
+    els.language.addEventListener("change", () => detail && mutate(() => api(`/api/library/songs/${q(detail.id)}`, { method: "PATCH", body: { language: els.language.value } })));
     els.btnLyricsFile.addEventListener("click", () => els.lyricsFile.click());
     els.lyricsFile.addEventListener("change", async () => {
       const file = els.lyricsFile.files[0];

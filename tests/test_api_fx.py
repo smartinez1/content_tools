@@ -45,9 +45,9 @@ class TestAlignValidation(unittest.TestCase):
 class TestAlignWithoutLyrics(unittest.TestCase):
     """Lyrics are optional: with them Whisper aligns that text, without them it listens and writes them."""
 
-    def _run(self, root, **calls):
+    def _run(self, root, **body):
         client = TestClient(lyrics_sync_ui.app)
-        res = client.post("/api/align", json={"song_name": "song", "language": "ja"})
+        res = client.post("/api/align", json={"song_name": "song", **body})
         self.assertEqual(res.status_code, 200, res.text)
         job = lyrics_sync_ui.jobs[res.json()["job_id"]]
         for _ in range(100):
@@ -66,7 +66,7 @@ class TestAlignWithoutLyrics(unittest.TestCase):
             try:
                 with mock.patch.object(lyrics_sync_ui, "transcribe_lyrics", return_value=heard) as heard_it, \
                         mock.patch.object(lyrics_sync_ui, "align_lyrics") as aligned:
-                    job = self._run(root)
+                    job = self._run(root, language="ja")
                 self.assertEqual(job.status, "completed", job.error)
                 aligned.assert_not_called()
                 self.assertEqual(heard_it.call_args.kwargs["language"], "ja")
@@ -89,7 +89,15 @@ class TestAlignWithoutLyrics(unittest.TestCase):
                 self.assertEqual(job.status, "completed", job.error)
                 heard_it.assert_not_called()
                 self.assertEqual(aligned.call_args.args[1], ["just a line"])
-                self.assertEqual(aligned.call_args.kwargs["language"], "ja")
+                self.assertEqual(aligned.call_args.kwargs["language"], "es")  # nothing chosen: Spanish
+                # the language chosen for the song (Songs tab) is what Whisper is told
+                client = TestClient(lyrics_sync_ui.app)
+                self.assertEqual(client.get("/api/library/songs/song").json()["language"], "es")
+                self.assertEqual(client.patch("/api/library/songs/song", json={"language": "ja"}).json()["language"], "ja")
+                self.assertEqual(client.patch("/api/library/songs/song", json={"language": "xx1"}).status_code, 400)
+                with mock.patch.object(lyrics_sync_ui, "align_lyrics", return_value=[{"text": "x", "start": 0, "end": 1, "words": []}]) as again:
+                    self.assertEqual(self._run(root).status, "completed")
+                self.assertEqual(again.call_args.kwargs["language"], "ja")
             finally:
                 stop()
 

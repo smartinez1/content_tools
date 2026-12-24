@@ -481,8 +481,7 @@ function setupEventListeners() {
     }
     dirtySong = null; // discard unsaved edits; they would be overwritten anyway
     clearTimeout(saveTimer);
-    startJob("/api/align", { song_name: currentSong, format: FORMAT.id, video: currentVideo || undefined,
-      language: document.getElementById("alignLanguage")?.value || "es" }, "Whisper Alignment", (job) => {
+    startJob("/api/align", { song_name: currentSong, format: FORMAT.id, video: currentVideo || undefined }, "Whisper Alignment", (job) => {
       if (job.song_name === currentSong) selectSong(currentSong);
     });
   });

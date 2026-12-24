@@ -1,6 +1,7 @@
 """routes_library: routes of the content_tools web studio (registered by lyrics_sync_ui)."""
 
 import os
+import re
 import shutil
 import sys
 import uuid
@@ -18,6 +19,7 @@ from lyrics_sync import (
 )
 
 router = APIRouter()
+DEFAULT_LANGUAGE = "es"
 ui = None  # the lyrics_sync_ui module, set by bind() (it may be running as __main__)
 
 
@@ -193,6 +195,7 @@ def _song_detail(song: library.Song) -> dict:
         "aliases": song.data.get("aliases") or [],
         "master_file": ui._file_row(song, song.master) if song.master else None,
         "lyrics_text": lyrics_text,
+        "language": song.data.get("language") or DEFAULT_LANGUAGE,
         "footage": footage,
         "oto": oto,
         "compose": compose,
@@ -263,6 +266,11 @@ def patch_library_song(song_id: str, payload: dict = Body(...)):
     song = ui.song_or_404(song_id)
     if "release_text" in payload:
         song.data["release_text"] = (str(payload["release_text"] or "").strip()[:40]) or None
+    if "language" in payload:  # the language Whisper listens for when it aligns or writes this song's lyrics
+        lang = str(payload["language"] or "").strip().lower()
+        if lang and lang != "auto" and not re.fullmatch(r"[a-z]{2,3}", lang):
+            raise HTTPException(status_code=400, detail="Use a two-letter language code (es, en, ja...) or auto.")
+        song.data["language"] = lang or None
     if isinstance(payload.get("aliases"), list):
         song.data["aliases"] = [str(a).strip() for a in payload["aliases"] if str(a).strip()][:10]
     song.save()

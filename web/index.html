@@ -36,9 +36,6 @@
         <option value="">(no videos)</option>
       </select>
       <span id="videoBadge" class="status-badge" title="The format of the selected video"></span>
-      <select id="alignLanguage" class="studio-only" title="Language Whisper listens for (auto = let it detect)">
-        <option value="es">es</option><option value="en">en</option><option value="ja">ja</option><option value="pt">pt</option><option value="auto">auto</option>
-      </select>
       <button id="btnRealign" class="btn-subtle studio-only" title="Sync the lyrics with the sound using Whisper; a song without lyrics gets them written by Whisper">⚡ Re-align</button>
       <div id="songStatusBadge" class="status-badge studio-only">Ready</div>
     </div>
@@ -505,6 +502,22 @@
     </section>
 
     <aside class="control-panel">
+      <div class="panel-section" id="songsSecLyrics" hidden>
+        <div class="section-title"><span>Lyrics (optional)</span></div>
+        <textarea id="songsLyrics" class="songs-lyrics" spellcheck="false" placeholder="Just the lyrics, one line per line, or in [Verse-1] / [Chorus] sections with an optional&#10;structure: Verse-1, Chorus, Verse-1&#10;&#10;Leave it empty and Whisper writes them from the sound."></textarea>
+        <div class="stitch-folder-row">
+          <button id="btnSongsSaveLyrics" class="btn-secondary" type="button">Save lyrics</button>
+          <button id="btnSongsLyricsFile" class="btn-secondary" type="button" title="Load a .txt file into the box">Upload .txt</button>
+          <input id="songsLyricsFile" type="file" accept=".txt,text/plain" hidden>
+        </div>
+        <div class="control-group"><label for="songsLanguage">Language Whisper listens for</label>
+          <select id="songsLanguage" class="text-input" title="Used when Whisper aligns the lyrics or writes them from the sound">
+            <option value="es">Spanish (es)</option><option value="en">English (en)</option><option value="ja">Japanese (ja)</option>
+            <option value="pt">Portuguese (pt)</option><option value="fr">French (fr)</option><option value="auto">Detect it (auto)</option>
+          </select></div>
+        <p class="fx-note" id="songsLyricsNote">Lyrics help Whisper do a better job, but they are not required: with none, Whisper writes them from the sound. After changing anything here, run Re-align in the Studio tab.</p>
+      </div>
+
       <div class="panel-section" id="brandSection">
         <div class="section-title"><span>Producer tag &amp; logo (all songs)</span></div>
         <p class="fx-note" id="brandLogo"></p>
@@ -660,17 +673,6 @@
           <button id="btnFxSong" class="btn-tiny" type="button" title="Swell and end card from this song's tempo">Start from the song's tempo</button>
           <button id="btnFxDefaults" class="btn-tiny" type="button" title="Drop this song's own values">Use the project defaults</button>
         </div>
-      </div>
-
-      <div class="panel-section" id="songsSecLyrics" hidden>
-        <div class="section-title"><span>Lyrics (optional)</span></div>
-        <textarea id="songsLyrics" class="songs-lyrics" spellcheck="false" placeholder="Just the lyrics, one line per line, or in [Verse-1] / [Chorus] sections with an optional&#10;structure: Verse-1, Chorus, Verse-1&#10;&#10;Leave it empty and Whisper writes them from the sound."></textarea>
-        <div class="stitch-folder-row">
-          <button id="btnSongsSaveLyrics" class="btn-secondary" type="button">Save lyrics</button>
-          <button id="btnSongsLyricsFile" class="btn-secondary" type="button" title="Load a .txt file into the box">Upload .txt</button>
-          <input id="songsLyricsFile" type="file" accept=".txt,text/plain" hidden>
-        </div>
-        <p class="fx-note" id="songsLyricsNote">Lyrics help Whisper do a better job, but they are not required. After changing the text, run Re-align in the Studio.</p>
       </div>
 
       <div class="panel-section" id="songsSecVideos" hidden>
