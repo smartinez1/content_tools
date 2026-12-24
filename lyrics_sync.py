@@ -368,6 +368,17 @@ def normalise_timings(segments) -> list[dict]:
     return lines
 
 
+def whisper_audio(audio: Path):
+    """The sound as 16 kHz mono samples, decoded here. Handing Whisper the path makes stable-ts stream it through
+    a background ffmpeg it does not always stop (one was left running per long alignment); samples need none."""
+    from media import decode_mono
+
+    try:
+        return decode_mono(Path(audio), 16000)
+    except RuntimeError:
+        return str(audio)  # let Whisper try its own way and report what is wrong
+
+
 def align_lyrics(audio: Path, lines: list[str], model_size: str, language: str):
     put_ffmpeg_on_path()
     try:
@@ -376,7 +387,7 @@ def align_lyrics(audio: Path, lines: list[str], model_size: str, language: str):
         sys.exit("stable-ts is not installed. Run: pip install stable-ts faster-whisper")
 
     model = stable_whisper.load_faster_whisper(model_size)
-    result = model.align(str(audio), "\n".join(lines), language=language)
+    result = model.align(whisper_audio(audio), "\n".join(lines), language=language)
     if result is None:
         raise RuntimeError("Whisper alignment failed. Try a larger model (e.g. --model medium).")
     return group_words_by_line(result, lines)
@@ -405,7 +416,7 @@ def transcribe_lyrics(audio: Path, model_size: str, language: str | None):
 
     model = stable_whisper.load_faster_whisper(model_size)
     kwargs = {} if not language or language == "auto" else {"language": language}
-    result = model.transcribe(str(audio), word_timestamps=True, **kwargs)
+    result = model.transcribe(whisper_audio(audio), word_timestamps=True, **kwargs)
     lines = lines_from_result(result) if result is not None else []
     if not lines:
         raise RuntimeError("Whisper heard no words in this audio. Add the lyrics (Songs tab) so it can align them.")

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -107,6 +108,21 @@ class TestJustTheLyrics(unittest.TestCase):
         self.assertEqual([x["text"] for x in lines], ["hola mundo", "adios"])
         self.assertEqual((lines[0]["start"], lines[0]["end"]), (1.0, 2.0))
         self.assertEqual([w["text"] for w in lines[0]["words"]], ["hola", "mundo"])
+
+
+class TestWhisperAudio(unittest.TestCase):
+    def test_whisper_gets_decoded_samples_not_a_path(self):
+        """A path makes stable-ts start a streaming ffmpeg that can outlive the alignment; samples don't."""
+        import numpy as np
+
+        from lyrics_sync import whisper_audio
+
+        samples = np.zeros(16000, np.float32)
+        with mock.patch("media.decode_mono", return_value=samples) as dec:
+            self.assertIs(whisper_audio(Path("song.wav")), samples)
+        self.assertEqual(dec.call_args.args[1], 16000)
+        with mock.patch("media.decode_mono", side_effect=RuntimeError("unreadable")):
+            self.assertEqual(whisper_audio(Path("x.wav")), "x.wav")
 
 
 class TestBuildASS(unittest.TestCase):
