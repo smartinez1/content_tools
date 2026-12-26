@@ -103,6 +103,31 @@ class TestEngine(unittest.TestCase):
         for off in ({"title": "  "}, {"title": "abc", "title_opacity": 0.0}):
             self.assertEqual(int(covers.render_cover(np.zeros((100, 100, 3), np.uint8), {**PLAIN, **off}, 200).sum()), 0)
 
+    def test_a_font_without_kanji_is_not_taken_for_a_japanese_font(self):
+        class Box:
+            size = (8, 8)
+
+            def __init__(self, data):
+                self.data = data
+
+            def __bytes__(self):
+                return self.data
+
+        class LatinOnly:
+            def getmask(self, ch):
+                return Box(b"\x01" * 6)  # the same empty box for every character
+
+        class Real:
+            def getmask(self, ch):
+                return Box(b"\x01" * 6 if ch == "希" else b"\x02" * 6)
+
+        self.assertFalse(covers._has_cjk_glyphs(LatinOnly()))
+        self.assertTrue(covers._has_cjk_glyphs(Real()))
+        with mock.patch("PIL.ImageFont.truetype", return_value=LatinOnly()), \
+                mock.patch.object(covers.subprocess, "run", return_value=mock.Mock(stdout="/usr/share/fonts/DejaVuSans.ttf\n0")), \
+                mock.patch.object(covers, "_CJK_FALLBACKS", ()):
+            self.assertIsNone(covers._cjk_font(40))
+
     def test_japanese_text_is_drawn_with_a_japanese_font(self):
         if covers._cjk_font(40) is None:
             self.skipTest("no Japanese font on this machine")

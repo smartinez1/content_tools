@@ -189,6 +189,17 @@ def _is_cjk(ch: str) -> bool:
             or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x2FA1F)
 
 
+def _has_cjk_glyphs(font) -> bool:
+    """True when ``font`` draws real kanji: a missing glyph is the same empty box for every character."""
+    try:
+        first, second = font.getmask("希"), font.getmask("望")
+        if not any(bytes(first)):
+            return False
+        return first.size != second.size or bytes(first) != bytes(second)
+    except Exception:
+        return False
+
+
 def _cjk_font(px: int):
     """A bold Japanese-capable font at ``px`` (fontconfig first, then well-known files), or None."""
     from PIL import ImageFont
@@ -204,9 +215,11 @@ def _cjk_font(px: int):
     candidates += [(path, 0) for path in _CJK_FALLBACKS]
     for path, index in candidates:
         try:
-            return ImageFont.truetype(path, px, index=index)
+            font = ImageFont.truetype(path, px, index=index)
         except Exception:
             continue
+        if _has_cjk_glyphs(font):
+            return font
     return None
 
 
