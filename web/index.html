@@ -481,6 +481,16 @@
         <div id="songsInbox" class="songs-list"></div>
       </div>
 
+      <div class="lines-card" id="cleanCard">
+        <div class="lines-card-header"><h3>Clear cache</h3><span class="lines-meta" id="cleanMeta"></span></div>
+        <p class="fx-note songs-pad">Moves to the system Trash what nothing uses any more: preview clips, editing proxies, beat caches, the trash, inbox duplicates and unfinished .part files. Songs, footage and exports are never touched. Disk space is freed once you empty the Trash.</p>
+        <ul class="fx-note songs-pad" id="cleanList"></ul>
+        <div class="songs-new">
+          <button id="btnCleanRun" class="btn-secondary btn-danger" type="button">Clear cache</button>
+          <span class="fx-note" id="cleanMsg"></span>
+        </div>
+      </div>
+
       <div class="lines-card" id="driveCard">
         <div class="lines-card-header"><h3>Google Drive</h3><span class="lines-meta" id="driveMeta"></span></div>
         <p class="fx-note songs-pad" id="driveNote">Back the media up to Drive, or bring it to another device.</p>
@@ -1086,6 +1096,7 @@
   <script src="/static/brand.js"></script>
   <script src="/static/songs.js"></script>
   <script src="/static/drive.js"></script>
+  <script src="/static/clean.js"></script>
   <script src="/static/songfx.js"></script>
   <script src="/static/covers.js"></script>
 </body>

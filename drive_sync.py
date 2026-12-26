@@ -112,6 +112,18 @@ def signed_in(remote: str = DEFAULT_REMOTE) -> bool:
     return bool(find_rclone()) and has_remote(remote.split(":", 1)[0])
 
 
+def own_client_args() -> list[str]:
+    """Your own Google OAuth client, when $CONTENT_TOOLS_CLIENT_ID and _SECRET are set.
+
+    rclone's built-in client is shared by every rclone user and Google sometimes stops it
+    signing anyone new in ("rate_limit_exceeded"); your own client has no such limit."""
+    cid = os.environ.get("CONTENT_TOOLS_CLIENT_ID", "").strip()
+    secret = os.environ.get("CONTENT_TOOLS_CLIENT_SECRET", "").strip()
+    if cid and secret:
+        return [f"client_id={cid}", f"client_secret={secret}"]
+    return []
+
+
 def cmd_setup(root: Path, remote: str) -> int:
     require_rclone()
     made = library.Library(root).ensure_layout()
@@ -122,7 +134,8 @@ def cmd_setup(root: Path, remote: str) -> int:
         print(f"rclone remote '{name}' already exists.")
     else:
         print("Opening the browser so you can sign in to Google Drive...")
-        rc = subprocess.run(["rclone", "config", "create", name, "drive", "scope=drive"], check=False).returncode
+        cmd = ["rclone", "config", "create", name, "drive", "scope=drive"] + own_client_args()
+        rc = subprocess.run(cmd, check=False).returncode
         if rc:
             return rc
     print(f"Ready. Drive folder: {remote}   project: {root}")
