@@ -129,5 +129,45 @@
     return { stop, sync, isPlaying: () => playing };
   }
 
-  window.RangeStrip = { fmt, parseTime, create, player };
+  // The beat marks of a timeline: a tall one per bar, a short one per beat (bars only when they would crowd).
+  function beats(canvas, times, duration) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
+    const g = canvas.getContext("2d");
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    if (!(duration > 0) || times.length < 2 || !w) return;
+    const dense = (w / times.length) < 3;
+    g.fillStyle = "rgba(255,255,255,0.28)";
+    times.forEach((b, i) => {
+      const bar = i % 4 === 0;
+      if (dense && !bar) return;
+      const x = Math.round((b / duration) * w * dpr);
+      g.fillRect(x, bar ? 0 : canvas.height * 0.55, Math.max(1, dpr), bar ? canvas.height : canvas.height * 0.45);
+    });
+  }
+
+  // Beat marks fetched from the server: load(url) (null clears); redrawn when the timeline changes size or shows.
+  function beatLayer(canvas, duration) {
+    let times = [];
+    let wanted = null;
+    const draw = () => beats(canvas, times, duration());
+    new ResizeObserver(draw).observe(canvas);
+    async function load(url) {
+      wanted = url;
+      times = [];
+      draw();
+      if (!url) return;
+      try {
+        const found = (await Ct.api(url)).beats || [];
+        if (wanted !== url) return;
+        times = found;
+        draw();
+      } catch (_) { /* no beat found: a plain timeline */ }
+    }
+    return { load, draw };
+  }
+
+  window.RangeStrip = { fmt, parseTime, create, player, beats, beatLayer };
 })();

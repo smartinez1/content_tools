@@ -486,7 +486,7 @@ def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job, scratch:
             job.message = f"{message} {job.progress:.0f}%"
 
         run_s = {**s, "start": s["start"] if start is None else start}
-        if brand_plan and not preview and routes_brand._brand_state()["settings"]["blend_seconds"] > 0:
+        if brand_plan and routes_brand._brand_state()["settings"]["blend_seconds"] > 0:
             # a logo card blends into / out of the clip, which replaces the clip's own fade on that side
             if brand_plan["intro"]:
                 run_s["fade_in"] = 0.0
@@ -503,7 +503,7 @@ def _edit_job(owner: library.Song, src: Path, info: dict, s: dict, job, scratch:
         )
         note = plan["note"] + (f" Song version {plan['version']['label']} (x{plan['ratio']:.3f}"
                                   + (", recording already at that tempo" if plan["baked"] else "") + ")." if plan["version"] else "")
-        if brand_plan and not preview:
+        if brand_plan:  # a preview only gets here with a plan when it was asked to show the intro
             note += routes_brand._apply_brand(owner, scratch, result, brand_plan, work, job, plan["version"],
                                               tail_src=_tail_source(owner, src, s, run_s, plan, result))
         os.replace(scratch, output)
@@ -543,7 +543,6 @@ def start_edit_export(payload: dict = Body(...)):
         scratch = output.with_name(f"{output.stem}.part.mp4")
         try:
             result, note = _edit_job(owner, src, info, s, job, scratch, output, brand_plan=brand_plan)
-            job.status = "completed"
             job.progress = 100.0
             extras = ", ".join(x for x, on in (("Lo-Fi effects", result["fx"]), ("lyrics", result["captions"])) if on)
             job.message = (
@@ -554,6 +553,7 @@ def start_edit_export(payload: dict = Body(...)):
                 job.message += f" Warning: the picture is enlarged {result['upscale']:.1f}x, it may look soft."
             job.output_url = f"/api/edit-output?song={quote(owner.id)}&name={quote(output.name)}"
             job.result = {**result, "output": ui._rel(output)}
+            job.status = "completed"  # last: whoever sees it may read the result
         except editor.EditCancelled:
             job.status = "cancelled"
             job.message = "Stopped."
@@ -575,7 +575,14 @@ def start_edit_preview(payload: dict = Body(...)):
         info = editor.probe(src)
     except RuntimeError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    s = editor.normalise_settings(_merged_edit_settings(owner, src, payload.get("settings")), info)
+    raw = _merged_edit_settings(owner, src, payload.get("settings"))
+    s = editor.normalise_settings(raw, info)
+    brand_plan = None
+    if payload.get("intro"):  # "Preview intro": the start of the clip with its intro in front
+        brand_plan = routes_brand._brand_plan(owner, raw)
+        if not brand_plan or not brand_plan["intro"]:
+            raise HTTPException(status_code=422, detail="This clip has no intro.")
+        brand_plan["outro"] = False
     try:
         at = float(payload.get("at", s["start"]))
     except (TypeError, ValueError):
@@ -593,7 +600,7 @@ def start_edit_preview(payload: dict = Body(...)):
         job.message = "Starting..."
         try:
             _edit_job(owner, src, info, s, job, ui.previews_dir() / f"{job.id}.part.mp4", output,
-                      start=at, length=length, preview=True)
+                      start=s["start"] if brand_plan else at, length=length, preview=True, brand_plan=brand_plan)
             job.status = "completed"
             job.progress = 100.0
             job.message = "Preview ready."

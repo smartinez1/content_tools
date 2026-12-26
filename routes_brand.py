@@ -21,6 +21,7 @@ import audio_analysis
 import audio_fx
 import brand
 import editor
+import intro as hook
 import library
 import media
 from snippets import (
@@ -326,11 +327,15 @@ def _brand_plan(owner: library.Song, raw: dict) -> dict | None:
     want_tag = bool(st["tag"]) and raw.get("brand_tag", True) is not False
     place = st["settings"]["placement"]
     logo = ui._logo()
-    intro = (raw.get("brand_logo_in", True) is not False and logo is not None) or (want_tag and place in ("start", "both"))
+    style = raw.get("intro_style") if raw.get("intro_style") in brand.INTRO_STYLES else "logo"
+    wanted_in = raw.get("brand_logo_in", True) is not False
+    # the hook is made of the clip itself, so it needs no logo picture
+    intro = (wanted_in and (logo is not None or style == "hook")) or (want_tag and place in ("start", "both"))
     outro = (raw.get("brand_logo_out", True) is not False and logo is not None) or (want_tag and place in ("end", "both"))
     if not intro and not outro:
         return None
-    return {"intro": intro, "outro": outro, "tag": want_tag}
+    return {"intro": intro, "outro": outro, "tag": want_tag, "style": style if wanted_in else "logo",
+            "text": str(raw.get("intro_text") or "").strip()[:60]}
 
 
 def _render_cards(settings: dict, logo: Path | None, text_end: str, w: int, h: int, fps: float, d_in: float, d_out: float,
@@ -359,13 +364,16 @@ def _tail_audio(tail_src: tuple[Path, float] | None, seconds: float) -> np.ndarr
 
 
 def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, work: Path, job,
-                 version: dict | None = None, tail_src: tuple[Path, float] | None = None) -> str:
+                 version: dict | None = None, tail_src: tuple[Path, float] | None = None,
+                 teaser: tuple[Path, float, float] | None = None) -> str:
     """Wrap the finished edit in ``scratch`` with the logo cards and the song's version of the tag."""
     job.progress = 95.0
     job.message = "Preparing the tag..."
     info = editor.probe(scratch)
     w, h = info["width"], info["height"]
     settings = _sound_settings(owner)
+    hooked = bool(plan["intro"]) and plan.get("style") == "hook"
+    bpm = (version or _brand_for_song(owner)).get("bpm")
     tag_wav, note = None, ""
     if plan["tag"]:
         bp = _brand_for_song(owner, version)
@@ -378,26 +386,36 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
                 + f", {done['gain_db']:+.1f} dB.")
     d_in, d_out = brand.card_seconds(settings, media.duration(tag_wav) if tag_wav else 0.0, settings["placement"],
                                      plan["intro"], plan["outro"], outro_min=settings["outro_seconds"])
+    if hooked:  # its own length, whatever the tag lasts
+        d_in = hook.hook_seconds(settings, bpm)
+        settings = {**settings, "swell_seconds": min(settings["swell_seconds"], d_in)}
     job.progress = 96.0
-    job.message = "Rendering the logo cards..."
-    intro, outro = _render_cards(settings, ui._logo(), owner.data.get("release_text") or "", w, h, info["fps"], d_in, d_out,
-                                 work, tag_wav)
+    job.message = "Rendering the intro and logo cards..."
+    intro, outro = _render_cards(settings, ui._logo(), owner.data.get("release_text") or "", w, h, info["fps"],
+                                 0.0 if hooked else d_in, d_out, work, tag_wav)
+    if hooked:
+        intro = brand.render_hook(work / "intro.mp4", clip=scratch, teaser=teaser or (scratch, 0.0, info["duration"]),
+                                  settings=settings, text=plan["text"] or owner.name, logo=ui._logo(), width=w, height=h,
+                                  fps=info["fps"], seconds=d_in, bpm=bpm,
+                                  audio=tag_wav if settings["placement"] in ("start", "both") else None)
+    intro_blend = brand.HOOK_BLEND if hooked else None
     job.progress = 98.0
     job.message = "Joining the logo cards to the clip..."
     wrapped = work / "wrapped.mp4"
     brand.wrap_clip(scratch, wrapped, width=w, height=h, fps=info["fps"], seconds=info["duration"],
-                    intro_video=intro, outro_video=outro, blend=settings["blend_seconds"])
+                    intro_video=intro, outro_video=outro, blend=settings["blend_seconds"], intro_blend=intro_blend)
     tail = None
     if outro:  # the song carries on for as long as the end card is on screen (less the part that overlaps the clip)
-        overlap = brand.piece_layout([media.duration(x) for x in (intro, scratch, outro) if x], settings["blend_seconds"])[0]
+        lengths = [media.duration(x) for x in (intro, scratch, outro) if x]
+        blends = [settings["blend_seconds"]] * (len(lengths) - 1)
+        overlap = brand.piece_layout(lengths, blends)[0][-1]
         tail = _tail_audio(tail_src, media.duration(outro) - overlap)
     sound_note = ""
     if brand.sound_effects_wanted(settings, bool(intro), bool(outro), tail is not None):
         job.message = "Fading the song in and out..."
-        bpm = (version or _brand_for_song(owner)).get("bpm")
         finished = work / "finished.mp4"
         brand.finish_sound(wrapped, finished, clip=scratch, intro=intro, outro=outro, blend=settings["blend_seconds"],
-                           settings=settings, bpm=bpm, tail=tail)
+                           settings=settings, bpm=bpm, tail=tail, intro_blend=intro_blend)
         os.replace(finished, wrapped)
         parts = []
         if intro and settings["swell_seconds"] > 0:
@@ -406,10 +424,10 @@ def _apply_brand(owner: library.Song, scratch: Path, result: dict, plan: dict, w
             parts.append("sinks under the end card")
         sound_note = f" The song {' and '.join(parts)}." if parts else ""
     os.replace(wrapped, scratch)
-    joins = bool(d_in) + bool(d_out)
-    result["seconds"] = result["seconds"] + d_in + d_out - settings["blend_seconds"] * joins
+    overlaps = (brand.HOOK_BLEND if hooked else settings["blend_seconds"]) * bool(d_in) + settings["blend_seconds"] * bool(d_out)
+    result["seconds"] = result["seconds"] + d_in + d_out - (overlaps if settings["blend_seconds"] > 0 else 0)
     result["brand"] = {"intro": d_in, "outro": d_out}
-    return " With the logo" + (" and tag" if tag_wav else "") + "." + note + sound_note
+    return (" With the hook intro" if hooked else " With the logo") + (" and tag" if tag_wav else "") + "." + note + sound_note
 
 
 def _finish_snippet(owner: library.Song, video: Path, clip_seconds: float, version: dict | None = None) -> str:
@@ -435,3 +453,25 @@ def _finish_snippet(owner: library.Song, video: Path, clip_seconds: float, versi
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return " The song sinks under the end card" * bool(settings["outro_sweep"]) + (" with the producer tag" if want_tag else "") + "."
+
+
+def _add_intro(owner: library.Song, video: Path, job, style: str, text: str, teaser: tuple[Path, float, float] | None,
+               version: dict | None = None) -> str:
+    """Put the same intro an Edit export gets (logo card or hook, the swell and the tag) in front of ``video``, in
+    place. Used by Snippets, whose end card is already on."""
+    st = _brand_state()
+    place = st["settings"]["placement"]
+    plan = {"intro": True, "outro": False, "tag": bool(st["tag"]) and place in ("start", "both"), "style": style,
+            "text": text}
+    if style == "logo" and ui._logo() is None and not plan["tag"]:
+        return ""
+    work = Path(tempfile.mkdtemp(prefix="intro_"))
+    scratch = video.with_name(f"{video.stem}.intro.part.mp4")
+    try:
+        shutil.copyfile(video, scratch)
+        note = _apply_brand(owner, scratch, {"seconds": media.duration(video)}, plan, work, job, version, teaser=teaser)
+        os.replace(scratch, video)
+    finally:
+        scratch.unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
+    return note

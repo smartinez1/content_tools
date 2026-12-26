@@ -58,6 +58,9 @@ class SnippetConfig:
     music_under_card: bool = True
     beat_sync: bool = True
     seed: int = 7
+    # what goes in front, shared with the Edit exports (brand / intro.py): "none", "logo" (the card) or "hook"
+    intro: str = "hook"
+    intro_text: str = ""  # the hook's line; empty = the song's name
     # Fade lengths; ``sync_to_beats`` rewrites them to whole beats.
     fade_in_seconds: float = FADE_IN_SECONDS
     music_fade_out: float = MUSIC_FADE_OUT
@@ -101,6 +104,10 @@ class SnippetConfig:
                 setattr(cfg, key, bool(data[key]))
         if isinstance(data.get("release_text"), str):
             cfg.release_text = data["release_text"].strip()[:40]
+        if data.get("intro") in ("none", "logo", "hook"):
+            cfg.intro = data["intro"]
+        if isinstance(data.get("intro_text"), str):
+            cfg.intro_text = data["intro_text"].strip()[:60]
         try:
             cfg.seed = int(data.get("seed", cfg.seed))
         except (TypeError, ValueError):

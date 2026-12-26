@@ -50,11 +50,11 @@ class TestFinishSound(unittest.TestCase):
         return audio_fx.stereo((0.4 * np.sin(2 * np.pi * 440 * t)).astype(np.float32))
 
     def test_layout_matches_the_cross_fades(self):
-        b, starts = brand.piece_layout([2.0, 4.0, 3.0], 0.5)
-        self.assertEqual(b, 0.5)
+        b, starts = brand.piece_layout([2.0, 4.0, 3.0], [0.5, 0.5])
+        self.assertEqual(b, [0.5, 0.5])
         self.assertEqual(starts, [0.0, 1.5, 5.0])
-        self.assertEqual(brand.piece_layout([2.0, 4.0], 0.0), (0.0, [0.0, 2.0]))
-        self.assertEqual(brand.piece_layout([0.4, 4.0], 0.8)[0], 0.2)  # never more than half of the shortest piece
+        self.assertEqual(brand.piece_layout([2.0, 4.0], [0.0]), ([0.0], [0.0, 2.0]))
+        self.assertEqual(brand.piece_layout([0.4, 4.0], [0.8])[0], [0.2])  # never more than half of the shortest piece
 
     def test_the_song_sinks_to_silence_under_the_end_card(self):
         wrapped = self.wrap()

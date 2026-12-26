@@ -305,7 +305,7 @@ class TestSnippetApi(unittest.TestCase):
             return float(np.sqrt(np.mean(np.square(x)))) if len(x) else 0.0
 
         folder = self.root / "songs" / "song" / "exports" / "mobile" / "snippets"
-        cfg = {"start": 0.5, "end": 2.0, "card_duration": 2, "fade_in": False}
+        cfg = {"start": 0.5, "end": 2.0, "card_duration": 2, "fade_in": False, "intro": "none"}
         res = self.client.post("/api/snippet", json={"song_name": "song", "config": cfg})
         job = lyrics_sync_ui.jobs[res.json()["job_id"]]
         self.assertEqual(job.status, "completed", job.message)
@@ -326,6 +326,38 @@ class TestSnippetApi(unittest.TestCase):
         self.assertIn("producer tag", job.message)
         b = audio(max(folder.glob("*.mp4"), key=lambda p: p.stat().st_mtime).name)
         self.assertGreater(rms(b[int(1.7 * 48000):int(2.4 * 48000)]), rms(a[int(1.7 * 48000):int(2.4 * 48000)]) + 0.01)
+
+    def test_the_intro_goes_in_front_of_the_snippet(self):
+        from media import duration
+
+        folder = self.root / "songs" / "song" / "exports" / "mobile" / "snippets"
+        lengths = {}
+        for style in ("none", "hook"):
+            cfg = {"start": 0.5, "end": 2.0, "card_duration": 1, "intro": style, "intro_text": "wait for it"}
+            res = self.client.post("/api/snippet", json={"song_name": "song", "config": cfg})
+            job = lyrics_sync_ui.jobs[res.json()["job_id"]]
+            self.assertEqual(job.status, "completed", job.message)
+            lengths[style] = duration(next(folder.glob("*.mp4")))
+        self.assertIn("hook intro", job.message)
+        self.assertAlmostEqual(lengths["hook"] - lengths["none"], 1.5, delta=0.35)
+        self.assertEqual([p.name for p in folder.iterdir() if "part" in p.name], [])
+        res = self.client.post("/api/snippet-preview", json={"song_name": "song", "part": "intro", "config": cfg})
+        job = lyrics_sync_ui.jobs[res.json()["job_id"]]
+        self.assertEqual(job.status, "completed", job.message)
+        self.assertEqual(self.client.get(job.output_url).status_code, 200)
+
+    def test_beat_marks_for_a_timeline(self):
+        res = self.client.get("/api/video/beats", params={"song": "song", "export": "true"})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertIsInstance(res.json()["beats"], list)
+        self.assertEqual(self.client.get("/api/video/beats", params={"song": "song", "video": "nope"}).status_code, 404)
+        (self.root / "songs" / "song" / "footage").mkdir(exist_ok=True)
+        make_clip(self.root / "songs" / "song" / "footage" / "src.mp4")
+        made = self.client.post("/api/library/songs/song/videos", json={"format": "mobile", "kind": "lyric", "tag": "src",
+                                                                       "source": "footage/src.mp4"})
+        self.assertEqual(made.status_code, 200, made.text)
+        res = self.client.get("/api/video/beats", params={"song": "song", "video": "mobile-src"})
+        self.assertEqual(res.status_code, 200, res.text)
 
     def test_transition_preview_goes_to_previews(self):
         res = self.client.post("/api/snippet-preview", json={"song_name": "song", "config": {"start": 0, "end": 3}})

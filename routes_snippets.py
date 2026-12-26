@@ -68,6 +68,25 @@ def _snippet_beats(payload: dict, video: Path, cfg: SnippetConfig):
     return detect_beats(video, cfg.start, cfg.end, hint, ui.data_dir() / "beats")
 
 
+@router.get("/api/video/beats")
+def video_beats(song: str, video: str | None = None, format: str | None = None, export: bool = False):
+    """The beat times of a video, for the marks on a timeline: its source (the Oto editor) or, with ``export``, the
+    rendered file snippets are cut from. Empty when no beat can be found."""
+    owner = ui.song_or_404(song)
+    fmt = ui._format_id(format)
+    v = owner.video(video) if video else owner.default_video(fmt)
+    path = _snippet_source(song, fmt, video) if export else (owner.video_source(v) if v else None)
+    if not path:
+        raise HTTPException(status_code=404, detail="Video not found")
+    a = owner.analysis or {}
+    hint = a.get("bpm") if (a.get("override") or {}).get("bpm") else None
+    ver = owner.video_version(v) if v else None
+    if ver and (export or owner.video_version_baked(v)):  # the picture already plays at the version's tempo
+        hint = ver["bpm"]
+    beats = detect_beats(path, 0.0, 1e9, hint, ui.data_dir() / "beats")
+    return {"beats": [round(float(b), 3) for b in beats]}
+
+
 def _snippet_request(payload: dict) -> tuple[Path, SnippetConfig, float]:
     """Validate a snippet request up front, so problems come back as a precise 4xx message."""
     song = payload.get("song_name") or ""
@@ -174,8 +193,8 @@ def _snippet_job(kind: str, song: str, video: Path, cfg: SnippetConfig, out: Pat
             )
             note = ""
             if finish is not None:
-                job.message = "Fading the song out under the end card..."
-                note = finish(out)
+                job.message = "Fading the song out and adding the intro..."
+                note = finish(out, job)
             job.status = "completed"
             job.progress = 100.0
             job.message = ("Snippet ready." + note) if kind == "snippet" else "Transition preview ready."
@@ -210,18 +229,41 @@ def start_snippet(payload: dict = Body(...)):
     if synced.end <= ui.get_duration(video):
         cfg = replace(synced, beat_sync=False)
     version = owner.video_version(v) if v else None
-    return _snippet_job("snippet", song, video, cfg, out, fmt=fmt, beats=beats, shared_fade=True,
-                        finish=lambda path: routes_brand._finish_snippet(owner, path, cfg.clip_duration, version), **extra)
+
+    def finish(path, job):
+        note = routes_brand._finish_snippet(owner, path, cfg.clip_duration, version)
+        if cfg.intro != "none":  # in front, after the ending is done; the teasers come from the clean export
+            note += routes_brand._add_intro(owner, path, job, cfg.intro, cfg.intro_text,
+                                            (video, cfg.start, cfg.end), version)
+        return note
+
+    if cfg.intro != "none":
+        cfg = replace(cfg, fade_in=False)  # the intro hands straight over to the clip
+    return _snippet_job("snippet", song, video, cfg, out, fmt=fmt, beats=beats, shared_fade=True, finish=finish, **extra)
 
 
 @router.post("/api/snippet-preview")
 def start_snippet_preview(payload: dict = Body(...)):
-    """Fast, low-res render of just the ending (a little clip, the transition and the card)."""
+    """Fast, low-res render of just the ending (a little clip, the transition and the card), or with ``part`` =
+    "intro" of just the start (the intro and the first seconds of the clip)."""
     video, cfg, _ = _snippet_request(payload)
     ui.prune_previews()
     # snap to the beat grid first: the window below must be measured on the final timeline
     beats = _snippet_beats(payload, video, cfg)
     cfg = replace(sync_to_beats(video, cfg, beats), beat_sync=False)
+    if payload.get("part") == "intro":
+        if cfg.intro == "none":
+            raise HTTPException(status_code=422, detail="This snippet has no intro.")
+        owner, v, _fmt = ui._vctx(payload["song_name"], payload.get("video"), payload.get("format"))
+        version = owner.video_version(v) if v else None
+        first = replace(cfg, fade_in=False, beat_sync=False)
+        out = ui.previews_dir() / f"{uuid.uuid4().hex[:10]}.mp4"
+        return _snippet_job(
+            "snippet-preview", payload["song_name"], video, first, out,
+            window=(0.0, min(3.0, cfg.clip_duration)), max_width=540, preset="veryfast", crf=24, beats=beats,
+            finish=lambda path, job: routes_brand._add_intro(owner, path, job, cfg.intro, cfg.intro_text,
+                                                             (video, cfg.start, cfg.end), version),
+        )
     lead = min(cfg.clip_duration, cfg.transition_duration + 1.0)
     window = (cfg.clip_duration - lead, cfg.total_duration)
     out = ui.previews_dir() / f"{uuid.uuid4().hex[:10]}.mp4"

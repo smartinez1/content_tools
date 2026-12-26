@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 import audio_fx
+import intro as hook
 from lyrics_sync import video_encode_args
 from media import decode_stereo, duration, fade_filters, find_ffmpeg, measure_lufs
 from snippets import TRANSITIONS, card_frame_at
@@ -61,11 +62,21 @@ DEFAULTS = {
     "outro_to_hz": 20.0,
     "outro_reverb": 35,    # 0-100 %
     "outro_delay": 25,     # 0-100 %
+    # the "hook" intro (intro.py), the busy alternative to the start logo card
+    "hook_seconds": 1.5,   # rounded to whole beats
+    "hook_shots": 3,       # cuts in it; never more than three a second
+    "hook_punch": 45,      # 0-100 %: how hard the VHS tear hits on each cut
+    "hook_teaser": True,   # flash moments from later in the clip
+    "hook_countdown": False,  # small dots, one going out per beat
+    "hook_progress": False,   # a hairline filling up
+    "hook_logo": True,
 }
+INTRO_STYLES = ("logo", "hook")
+HOOK_BLEND = 0.05  # the hook lands on the clip's first frame, so it is all but a hard cut
 LIMITS = {"level_db": (-24.0, 12.0), "reverb": (0, 100), "tone_hz": (0, 20000), "fade_out": (0.0, 3.0), "fade_in": (0.0, 2.0), "blend_seconds": (0.0, 2.0),
           "trim_start": (0.0, 600.0), "trim_end": (0.0, 600.0), "delay": (0, 100), "swell_seconds": (0.0, 8.0), "swell_source": (1.0, 10.0), "swell_reverb": (0, 100), "swell_delay": (0, 100),
           "swell_level_db": (-20.0, 6.0), "outro_seconds": (1.0, 8.0), "outro_from_hz": (1000.0, 22000.0), "outro_to_hz": (20.0, 2000.0),
-          "outro_reverb": (0, 100), "outro_delay": (0, 100), "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
+          "outro_reverb": (0, 100), "outro_delay": (0, 100), "hook_seconds": (1.0, 4.0), "hook_shots": (1, 8), "hook_punch": (0, 100), "tag_bpm": (40.0, 300.0), "fx_seconds": (0.2, 1.5)}
 FX_LISTS = ("start_in", "start_out", "end_in", "end_out")
 
 
@@ -96,7 +107,8 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         if isinstance(raw.get(key), list):
             chosen = set(raw[key])
             out[key] = [t for t in TRANSITIONS if t in chosen]  # the Snippets order
-    for key in ("repitch", "closest", "auto_level", "match_tempo", "outro_sweep"):
+    for key in ("repitch", "closest", "auto_level", "match_tempo", "outro_sweep", "hook_teaser", "hook_countdown",
+                "hook_progress", "hook_logo"):
         if key in raw:
             out[key] = bool(raw[key])
     if raw.get("placement") in PLACEMENTS:
@@ -290,28 +302,45 @@ def render_card(out: Path, card: np.ndarray, *, fps: float, seconds: float, fx_i
                 audio: Path | None = None, seed: int = 7) -> Path:
     """The logo card as a finished mp4 piece (picture + sound): grain and flicker like the Snippets end card,
     ``fx_in`` effects as it appears (first ``fx_seconds``), ``fx_out`` as it goes (last ``fx_seconds``), the
-    ``audio`` file (the tag) from the start or silence. Encoded like an edit export so it can be joined to one
-    without re-encoding that."""
+    ``audio`` file (the tag) from the start or silence."""
     h, w = card.shape[:2]
-    n = max(1, round(seconds * fps))
     rng = np.random.default_rng(seed)
-    cmd = [find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
-           "-r", f"{fps:g}", "-i", "-"]
+    n = max(1, round(seconds * fps))
+    frames = (card_frame_at(card, i / fps, seconds, fx_in, fx_out, fx_seconds, rng) for i in range(n))
+    return encode_piece(out, frames, width=w, height=h, fps=fps, frames_count=n, audio=audio)
+
+
+def render_hook(out: Path, *, clip: Path, teaser: tuple[Path, float, float] | None, settings: dict, text: str,
+                logo: Path | None, width: int, height: int, fps: float, seconds: float, bpm: float | None,
+                audio: Path | None = None) -> Path:
+    """The hook intro (``intro.hook_frames``) as a finished mp4 piece, made to sit in front of ``clip``."""
+    frames = hook.hook_frames(clip=clip, teaser=teaser, settings=settings, text=text, logo=logo, width=width,
+                              height=height, fps=fps, seconds=seconds, bpm=bpm)
+    return encode_piece(out, frames, width=width, height=height, fps=fps, frames_count=max(1, round(seconds * fps)),
+                        audio=audio)
+
+
+def encode_piece(out: Path, frames, *, width: int, height: int, fps: float, frames_count: int,
+                 audio: Path | None = None) -> Path:
+    """BGR ``frames`` as an mp4 piece, encoded like an edit export so it can be joined to one without re-encoding
+    that."""
+    seconds = frames_count / fps
+    cmd = [find_ffmpeg(), "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+           "-s", f"{width}x{height}", "-r", f"{fps:g}", "-i", "-"]
     cmd += ["-i", str(audio)] if audio else ["-f", "lavfi", "-t", f"{seconds:.3f}", "-i", f"anullsrc=r={SR}:cl=stereo"]
     cmd += ["-vf", "scale=out_color_matrix=bt709", "-af", "apad,aresample=48000" if audio else "aresample=48000",
-            "-t", f"{n / fps:.4f}", *(video_encode_args("youtube") or []), "-c:a", "aac", "-b:a", "320k", "-ar", "48000",
+            "-t", f"{seconds:.4f}", *(video_encode_args("youtube") or []), "-c:a", "aac", "-b:a", "320k", "-ar", "48000",
             "-ac", "2", "-movflags", "+faststart", str(out)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        for i in range(n):
-            frame = card_frame_at(card, i / fps, seconds, fx_in, fx_out, fx_seconds, rng)
+        for frame in frames:
             proc.stdin.write(frame.tobytes())
         proc.stdin.close()
         err = proc.stderr.read().decode(errors="replace")
         if proc.wait() != 0:
-            raise RuntimeError(f"Could not render the logo card: {err[-300:]}")
+            raise RuntimeError(f"Could not render the intro / logo card: {err[-300:]}")
     except BrokenPipeError:
-        raise RuntimeError(f"Could not render the logo card: {proc.stderr.read().decode(errors='replace')[-300:]}")
+        raise RuntimeError(f"Could not render the intro / logo card: {proc.stderr.read().decode(errors='replace')[-300:]}")
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -333,7 +362,8 @@ def _streams(path: Path) -> dict:
 
 
 def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, seconds: float,
-              intro_video: Path | None, outro_video: Path | None, blend: float = 0.0) -> str:
+              intro_video: Path | None, outro_video: Path | None, blend: float = 0.0,
+              intro_blend: float | None = None) -> str:
     """``clip`` with the finished card pieces before and/or after it. With ``blend`` > 0 the pieces cross-fade
     (picture and sound) over that many seconds, which needs one re-encode. With a hard cut (``blend`` 0) pieces
     that match the clip's streams (they are made to) are joined by copying, so a long, grainy clip is not
@@ -373,9 +403,10 @@ def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, sec
         labels.append((f"[v{i}]", f"[a{i}]"))
     if blend > 0 and len(pieces) > 1:
         lengths = [duration(x) for x in pieces]
-        b = max(0.05, min(blend, *(d / 2 for d in lengths)))
+        joins, _ = piece_layout(lengths, _join_blends(blend, intro_blend if intro_video else None, len(pieces)))
         vcur, acur, total = labels[0][0], labels[0][1], lengths[0]
         for i in range(1, len(pieces)):
+            b = joins[i - 1]
             graph.append(f"{vcur}{labels[i][0]}xfade=transition=fade:duration={b:.3f}:offset={max(0.0, total - b):.3f}[x{i}]")
             graph.append(f"{acur}{labels[i][1]}acrossfade=d={b:.3f}[y{i}]")
             vcur, acur, total = f"[x{i}]", f"[y{i}]", total + lengths[i] - b
@@ -394,17 +425,23 @@ def wrap_clip(clip: Path, out: Path, *, width: int, height: int, fps: float, sec
 
 # ---------------- the song's sound around the cards ----------------
 
-def piece_layout(lengths: list[float], blend: float) -> tuple[float, list[float]]:
-    """How ``wrap_clip`` overlaps its pieces: the blend actually used (0 for a hard cut) and each piece's start."""
-    if blend <= 0 or len(lengths) < 2:
-        b = 0.0
-    else:
-        b = max(0.05, min(blend, *(d / 2 for d in lengths)))
+def _join_blends(blend: float, intro_blend: float | None, pieces: int) -> list[float]:
+    """The wanted cross-fade of every join between ``pieces`` pieces; the first may differ (``intro_blend``)."""
+    joins = [blend] * max(0, pieces - 1)
+    if joins and intro_blend is not None and blend > 0:
+        joins[0] = intro_blend
+    return joins
+
+
+def piece_layout(lengths: list[float], blends: list[float]) -> tuple[list[float], list[float]]:
+    """How ``wrap_clip`` overlaps its pieces: the cross-fade actually used at each join (0 for a hard cut) and each
+    piece's start."""
+    joins = [0.0 if b <= 0 else max(0.05, min(b, lengths[i] / 2, lengths[i + 1] / 2)) for i, b in enumerate(blends)]
     starts, at = [], 0.0
-    for d in lengths:
+    for i, d in enumerate(lengths):
         starts.append(at)
-        at += d - b
-    return b, starts
+        at += d - (joins[i] if i < len(joins) else 0.0)
+    return joins, starts
 
 
 def sound_effects_wanted(settings: dict, has_intro: bool, has_outro: bool, has_tail: bool) -> bool:
@@ -412,7 +449,7 @@ def sound_effects_wanted(settings: dict, has_intro: bool, has_outro: bool, has_t
 
 
 def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, outro: Path | None, blend: float,
-                 settings: dict, bpm: float | None, tail: np.ndarray | None) -> None:
+                 settings: dict, bpm: float | None, tail: np.ndarray | None, intro_blend: float | None = None) -> None:
     """Rebuild the sound of ``wrapped`` (the clip joined to its cards) and write the result, with the picture
     copied, to ``out``. The song comes in on a reverse-reverb swell of its own first seconds (during the start
     card) and leaves through a low-pass sweep with reverb and delay under the end card, instead of the plain
@@ -421,12 +458,15 @@ def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, ou
     sr = audio_fx.SR
     pieces = [x for x in (intro, clip, outro) if x]
     lengths = [duration(x) for x in pieces]
-    b, starts = piece_layout(lengths, blend)
+    joins, starts = piece_layout(lengths, _join_blends(blend, intro_blend if intro else None, len(pieces)))
     total = starts[-1] + lengths[-1]
-    n_total, nb = int(round(total * sr)), int(round(b * sr))
+    n_total = int(round(total * sr))
+    nb = int(round(joins[0] * sr)) if intro else 0  # overlap after the intro / before the end card
+    nb_out = int(round(joins[-1] * sr)) if outro else 0
     y = np.zeros((n_total, 2), np.float32)
     at = {id(p): int(round(s * sr)) for p, s in zip(pieces, starts)}
     ramp_up = np.linspace(0.0, 1.0, nb, dtype=np.float32) if nb else None
+    out_up = np.linspace(0.0, 1.0, nb_out, dtype=np.float32) if nb_out else None
 
     def sound_of(piece: Path, length: float) -> np.ndarray:
         a = decode_stereo(piece, sr)
@@ -450,7 +490,7 @@ def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, ou
         g[:nb] = ramp_up if not swelling else np.concatenate([np.linspace(0.0, 1.0, quick, dtype=np.float32), np.ones(nb - quick, np.float32)])
     sweep = bool(outro) and settings["outro_sweep"] and tail is not None
     if sweep:
-        body, last = a[:len(a) - nb], a[len(a) - nb:]
+        body, last = a[:len(a) - nb_out], a[len(a) - nb_out:]
         n_out = int(round(lengths[-1] * sr))
         rest = tail[:max(0, n_out - len(last))]
         rest = np.concatenate([rest, np.zeros((max(0, n_out - len(last) - len(rest)), 2), np.float32)])
@@ -459,14 +499,14 @@ def finish_sound(wrapped: Path, out: Path, *, clip: Path, intro: Path | None, ou
         audio_fx.mix_at(y, body, at[id(clip)], g[:len(body)])
         audio_fx.mix_at(y, ending, at[id(outro)])
     else:
-        if outro and nb:
-            g[-nb:] = 1.0 - ramp_up
+        if outro and nb_out:
+            g[-nb_out:] = 1.0 - out_up
         audio_fx.mix_at(y, a, at[id(clip)], g)
     if outro:
         ao = sound_of(outro, lengths[-1])
         go = np.ones(len(ao), np.float32)
-        if nb:
-            go[:nb] = ramp_up
+        if nb_out:
+            go[:nb_out] = out_up
         audio_fx.mix_at(y, ao, at[id(outro)], go)
     if intro and settings["swell_seconds"] > 0:
         pre = audio_fx.reverse_swell(a, sr, source_seconds=float(settings["swell_source"]),

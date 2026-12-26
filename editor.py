@@ -288,6 +288,7 @@ EDIT_DEFAULTS = {
     "audio": "recording", "version": None, "version_baked": False, "fade_in": 0.0, "fade_out": 0.0, "lyrics_nudge": 0.0,
     "beat_lock": True, "beat_grid": 1.0,
     "brand_logo_in": True, "brand_logo_out": True, "brand_tag": True,
+    "intro_style": "logo", "intro_text": "",
 }
 EDIT_KEYS = tuple(EDIT_DEFAULTS)
 
@@ -334,6 +335,8 @@ def normalise_settings(raw: dict, info: dict) -> dict:
         "captions": bool(raw.get("captions")),
         "safe_area": bool(raw.get("safe_area")),
         "lyrics_nudge": num("lyrics_nudge", EDIT_DEFAULTS["lyrics_nudge"], -2.0, 2.0),
+        "intro_style": "hook" if raw.get("intro_style") == "hook" else "logo",
+        "intro_text": str(raw.get("intro_text") or "").strip()[:60],
         "look": {
             "source": look.get("source") if look.get("source") in ("studio", "preset", "none") else "studio",
             "preset": str(look.get("preset") or "")[:120],
