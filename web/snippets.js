@@ -38,6 +38,13 @@
     list: $("snipList"),
   };
   const NUDGE = 0.1;
+  const beatMarks = RangeStrip.beatLayer($("snipBeats"), () => $("snipVideo").duration);
+  $("snipVideo").addEventListener("loadedmetadata", () => beatMarks.draw());
+  // the same intro panel as the Edit tab (intro.js)
+  const intro = CtIntro.create($("snipIntro"), {
+    styles: [["hook", "Hook intro (moving cover, teasers)"], ["logo", "Simple logo card"], ["none", "No intro"]],
+    onChange: () => { hideFrame(); saveSettings(); },
+  });
   // the studio's output format (Mobile / YouTube); FORMAT lives in app.js
   // sources are rendered videos (one row per video of every song); the key says which one is picked
   const keyOf = (s) => `${s.name}\u0001${s.video || ""}`;
@@ -63,6 +70,8 @@
 
   // ---------------- tabs ----------------
   function showTab(name) {
+    if (name === "editor") name = CtEditTypes.view(); // the Edit tab shows the type used last
+    const editing = CtEditTypes.shown(name);
     const snip = name === "snippets";
     const stitch = name === "stitch";
     els.layoutStudio.hidden = name !== "studio";
@@ -73,7 +82,7 @@
     document.querySelectorAll("[data-tab-layout]").forEach((n) => { n.hidden = n.dataset.tabLayout !== name; });
     document.querySelectorAll(".studio-only").forEach((n) => { n.hidden = name !== "studio"; });
     window.ctActiveTab = name;
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === (editing ? "editor" : name)));
     try { localStorage.setItem(TAB_KEY, name); } catch (_) { /* ignore */ }
     if (name !== "studio") {
       const main = document.getElementById("mainVideo");
@@ -109,6 +118,8 @@
       music_under_card: els.music.checked,
       fade_in: els.fadeIn.checked,
       beat_sync: els.beat.checked,
+      intro: intro.style,
+      intro_text: intro.text,
     };
   }
 
@@ -123,6 +134,8 @@
     els.music.checked = !!c.music_under_card;
     els.fadeIn.checked = !!c.fade_in;
     els.beat.checked = c.beat_sync !== false;
+    intro.style = c.intro;
+    intro.text = c.intro_text;
     renderChips();
     refresh();
   }
@@ -200,6 +213,7 @@
     els.song.value = keyOf(src);
     hideFrame();
     els.video.src = `/api/video/snippet-source/${encodeURIComponent(src.name)}?${mediaQuery(src)}`;
+    beatMarks.load(`/api/video/beats?song=${encodeURIComponent(src.name)}&${mediaQuery(src)}&export=true`);
     els.video.load();
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(settingsKey(keyOf(src))) || "{}"); } catch (_) { saved = {}; }
@@ -269,16 +283,16 @@
 
   // ---------------- jobs ----------------
   function setBusy(busy) {
-    [els.btnPreview, els.btnExport].forEach((b) => (b.disabled = busy));
+    [els.btnPreview, els.btnExport, $("btnSnipIntro")].forEach((b) => (b.disabled = busy));
   }
 
-  async function startJob(url, title, onDone) {
+  async function startJob(url, title, onDone, extra = {}) {
     if (!els.song.value) return alert("Pick a video first.");
     try {
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...target(), config: config() }),
+        body: JSON.stringify({ ...target(), config: config(), ...extra }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -327,6 +341,7 @@
   // ---------------- wiring ----------------
   function setup() {
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+    window.ctShowTab = showTab;
 
     els.song.addEventListener("change", () => { const s = currentSource(); if (s) selectSong(s); });
     els.video.addEventListener("loadedmetadata", refresh);
@@ -371,6 +386,8 @@
     [els.text, els.music, els.fadeIn, els.beat].forEach((el) => el.addEventListener("change", () => { hideFrame(); refresh(); }));
 
     els.btnCard.addEventListener("click", previewCard);
+    $("btnSnipIntro").addEventListener("click", () =>
+      startJob("/api/snippet-preview", "Intro preview", (job) => openModal(job.output_url), { part: "intro" }));
     els.btnPreview.addEventListener("click", () =>
       startJob("/api/snippet-preview", "Transition preview", (job) => {
         els.jobMessage.textContent = "Done.";

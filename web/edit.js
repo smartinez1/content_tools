@@ -23,7 +23,7 @@
     btnPreview: $("btnEditPreview"),
     beatLock: $("editBeatLock"), beatGrid: $("editBeatGrid"), beatInfo: $("editBeatInfo"), beatCanvas: $("editBeats"),
     songMeta: $("editSongMeta"), fadeNote: $("editFadeNote"),
-    logoIn: $("editLogoIn"), logoOut: $("editLogoOut"), tagOn: $("editTag"), brandNote: $("editBrandNote"), btnTagPlay: $("btnEditTagPlay"),
+    logoOut: $("editLogoOut"), tagOn: $("editTag"), brandNote: $("editBrandNote"), btnTagPlay: $("btnEditTagPlay"),
     btnMatch: $("btnEditMatch"), matchNote: $("editMatchNote"),
     version: $("editVersion"), versionNote: $("editVersionNote"), baked: $("editVersionBaked"), bakedRow: $("editVersionBakedRow"),
     fadeIn: $("editFadeIn"), fadeOut: $("editFadeOut"),
@@ -152,6 +152,11 @@
   // One row per saved setting: how to read it off the page and how to put a saved value back. The
   // defaults come from the server (editor.EDIT_DEFAULTS, sent as data.edit_schema).
   const num = (el, fallback = 0) => ({ get: () => (Number(el.value) || fallback), set: (v) => { el.value = v; } });
+  // the same intro panel as the Snippets tab (intro.js)
+  const intro = CtIntro.create($("editIntro"), {
+    styles: [["logo", "Simple logo card"], ["hook", "Hook intro (moving cover, teasers)"], ["none", "No intro"]],
+    onChange: () => changed(),
+  });
   const check = (el) => ({ get: () => el.checked, set: (v) => { el.checked = !!v; } });
   const radios = (name) => ({
     get: () => document.querySelector(`input[name="${name}"]:checked`)?.value,
@@ -180,7 +185,9 @@
     { key: "lyrics_nudge", ...num(els.nudge) },
     { key: "beat_lock", ...check(els.beatLock) },
     { key: "beat_grid", ...num(els.beatGrid, 1), set: (v) => { els.beatGrid.value = String(v); } },
-    { key: "brand_logo_in", ...check(els.logoIn) },
+    { key: "brand_logo_in", get: () => intro.style !== "none", set: (v) => { if (!v) intro.style = "none"; else if (intro.style === "none") intro.style = "logo"; } },
+    { key: "intro_style", get: () => (intro.style === "hook" ? "hook" : "logo"), set: (v) => { if (intro.style !== "none") intro.style = v || "logo"; } },
+    { key: "intro_text", get: () => intro.text, set: (v) => { intro.text = v; } },
     { key: "brand_logo_out", ...check(els.logoOut) },
     { key: "brand_tag", ...check(els.tagOn) },
     // the toggles of the video's look (saved with the look, not with the edit block)
@@ -255,25 +262,7 @@
   function snapFades() {
     for (const el of [els.fadeIn, els.fadeOut]) el.value = round2(snapFade(Number(el.value) || 0));
   }
-  function drawBeats() {
-    const c = els.beatCanvas;
-    const d = duration();
-    const w = c.clientWidth, h = c.clientHeight;
-    const dpr = window.devicePixelRatio || 1;
-    c.width = Math.max(1, Math.round(w * dpr));
-    c.height = Math.max(1, Math.round(h * dpr));
-    const g = c.getContext("2d");
-    g.clearRect(0, 0, c.width, c.height);
-    if (!(d > 0) || beats.length < 2 || !w) return;
-    const dense = (w / beats.length) < 3; // too crowded for single beats: bars only
-    g.fillStyle = "rgba(255,255,255,0.28)";
-    beats.forEach((b, i) => {
-      const bar = i % 4 === 0;
-      if (dense && !bar) return;
-      const x = Math.round((b / d) * w * dpr);
-      g.fillRect(x, bar ? 0 : c.height * 0.55, Math.max(1, dpr), bar ? c.height : c.height * 0.45);
-    });
-  }
+  function drawBeats() { RangeStrip.beats(els.beatCanvas, beats, duration()); } // shared with the other timelines
   function showBeatInfo(state) {
     const p = beatPeriod();
     els.beatInfo.textContent = state || (p ? `${(60 / p).toFixed(1)} BPM${beatsFromHint ? " (the tempo you set)" : ""} · ${beats.length} beats` : "no clear beat");
@@ -324,7 +313,7 @@
       const b = await window.CtBrand.info(name);
       if (song() !== name) return;
       els.tagOn.disabled = !b.tag;
-      els.logoIn.disabled = els.logoOut.disabled = !b.logo && !b.tag;
+      els.logoOut.disabled = !b.logo && !b.tag;
       const where = { start: "the logo at the start", end: "the logo at the end", both: "both logos" }[b.settings.placement];
       const parts = [b.logo ? null : "No logo picture was found."];
       if (b.tag) {
@@ -688,7 +677,7 @@
   }
 
   // ---------------- jobs: export and the 5 s preview ----------------
-  function setBusy(busy) { [els.btnExport, els.btnPreview].forEach((b) => { b.disabled = busy; }); }
+  function setBusy(busy) { [els.btnExport, els.btnPreview, $("btnEditIntroPreview")].forEach((b) => { b.disabled = busy; }); }
 
   async function runJob(url, body, title, onDone) {
     els.jobCard.style.display = "";
@@ -740,10 +729,10 @@
     });
   }
 
-  function previewNow() {
+  function previewNow(withIntro) {
     if (!cur) return;
     const at = clamp(els.video.currentTime || 0, tval(els.start), Math.max(tval(els.start), tval(els.end) - 0.5));
-    runJob("/api/edit-preview", { song: song(), path: cur.path, settings: settings(), at, seconds: 5 }, "Preview", (job) => {
+    runJob("/api/edit-preview", { song: song(), path: cur.path, settings: settings(), at, seconds: withIntro ? 3 : 5, intro: withIntro }, withIntro ? "Intro preview" : "Preview", (job) => {
       els.jobMessage.textContent = "Done.";
       const pv = $("previewVideo");
       els.video.pause();
@@ -793,7 +782,8 @@
     els.nudge.addEventListener("change", changed);
     document.querySelectorAll('input[name="editFraming"]').forEach((r) => r.addEventListener("change", changed));
     [els.fx, els.captions, els.safeArea].forEach((c) => c.addEventListener("change", changed));
-    [els.logoIn, els.logoOut, els.tagOn].forEach((c) => c.addEventListener("change", changed));
+    $("btnEditIntroPreview").addEventListener("click", () => previewNow(true));
+    [els.logoOut, els.tagOn].forEach((c) => c.addEventListener("change", changed));
     els.btnTagPlay.addEventListener("click", () => window.CtBrand?.playForSong(song()));
     document.addEventListener("ct:brand", () => { if (window.ctActiveTab === "edit") loadBrand(); });
     els.btnLook.addEventListener("click", () => document.querySelector('.tab-btn[data-tab="look"]').click());
@@ -821,7 +811,7 @@
     els.baked.addEventListener("change", () => { syncVersionUi(); snapFades(); changed(); });
     els.video.addEventListener("seeked", shotSoon);
     els.btnMatch.addEventListener("click", match);
-    els.btnPreview.addEventListener("click", previewNow);
+    els.btnPreview.addEventListener("click", () => previewNow(false));
     els.btnExport.addEventListener("click", exportNow);
     els.btnCancel.addEventListener("click", () => { if (jobId) fetch(`/api/jobs/${jobId}/cancel`, { method: "POST" }); });
     fetch("/api/safe-area").then((r) => r.json()).then((d) => {
@@ -853,7 +843,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     let last = "";
     try { last = localStorage.getItem("ct.activeTab") || ""; } catch (_) { /* ignore */ }
-    if (last === "edit" && !started) { started = true; load(); }
+    if (window.ctActiveTab === "edit" && !started) { started = true; load(); }
   });
   document.addEventListener("DOMContentLoaded", setup);
 })();

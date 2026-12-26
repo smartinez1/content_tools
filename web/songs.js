@@ -542,7 +542,7 @@
 
   function openEdit(path) {
     try { localStorage.setItem(`ct.edit.source.${detail.name}`, path); } catch (_) { /* ignore */ }
-    document.querySelector('.tab-btn[data-tab="edit"]')?.click();
+    window.ctShowTab("edit"); // the Unconstrained editor
   }
 
   // ---------------- uploads ----------------

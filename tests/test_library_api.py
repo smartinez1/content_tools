@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -38,6 +39,41 @@ class TestLibraryApi(unittest.TestCase):
         self.assertEqual([s["name"] for s in self.client.get("/api/library").json()["songs"]], ["new song"])
         self.assertEqual(self.client.post("/api/library/songs", json={"name": "new song"}).status_code, 409)
         self.assertEqual(self.client.post("/api/library/songs", json={"name": "///"}).status_code, 400)
+
+    def test_clear_cache_removes_only_what_is_unused(self):
+        add_song(self.root, "a")
+        keep = self.root / "songs" / "a" / "exports" / "mobile"
+        keep.mkdir(parents=True)
+        (keep / "a - lyrics.mp4").write_bytes(b"x" * 10)
+        data = self.root / ".content_tools"
+        for rel, size in (("previews/p1.mp4", 100), ("proxies/a/v.mp4", 200), ("trash/old.mp4", 300)):
+            f = data / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x" * size)
+        dup = self.root / "inbox" / "_duplicates"
+        dup.mkdir(parents=True, exist_ok=True)
+        (dup / "d.mp4").write_bytes(b"x" * 400)
+        part = self.root / "songs" / "a" / "x.mp4.part"
+        part.write_bytes(b"x" * 50)
+        # never the real Trash: move into a folder of this test instead
+        binned = self.root / "system-trash"
+        binned.mkdir()
+        fake = mock.patch("routes_library.send2trash", lambda f: Path(f).rename(binned / Path(f).name))
+        fake.start()
+        self.addCleanup(fake.stop)
+        got = self.client.get("/api/cleanup").json()
+        self.assertEqual(got["total_bytes"], 1050)
+        self.assertEqual(self.client.post("/api/cleanup", json={"keys": ["nope"]}).status_code, 400)
+        r = self.client.post("/api/cleanup", json={"keys": ["previews", "partial"]}).json()
+        self.assertEqual(r["moved_bytes"], 150)
+        self.assertTrue((data / "proxies/a/v.mp4").exists() and (dup / "d.mp4").exists())
+        r = self.client.post("/api/cleanup", json={}).json()
+        self.assertEqual(r["moved_bytes"], 900)
+        self.assertFalse((data / "trash/old.mp4").exists() or (dup / "d.mp4").exists())
+        self.assertTrue((keep / "a - lyrics.mp4").exists())
+        self.assertEqual(sorted(f.name for f in binned.rglob("*") if f.is_file()),
+                         ["d.mp4", "old.mp4", "p1.mp4", "v.mp4", "x.mp4.part"])
+        self.assertEqual(self.client.get("/api/cleanup").json()["total_bytes"], 0)
 
     def test_lyrics_are_validated_and_saved(self):
         add_song(self.root, "a")

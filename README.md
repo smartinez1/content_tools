@@ -108,3 +108,11 @@ In the studio, the Songs tab has a **Google Drive** card: sign in, compare, push
 ## License
 
 MIT
+
+**"This app has reached its sign-in rate limit" (Error 403: rate_limit_exceeded)?** That is rclone's shared Google client being capped; it is not your account. Make your own client ([guide](https://rclone.org/drive/#making-your-own-client-id)): in console.cloud.google.com create a project, enable the Google Drive API, set up the OAuth consent screen (External, add yourself as a test user, then publish it to "In production" so tokens don't expire after 7 days) and create an OAuth client ID of type Desktop app. Then run setup with it:
+
+```bash
+CONTENT_TOOLS_CLIENT_ID=<id> CONTENT_TOOLS_CLIENT_SECRET=<secret> content-tools-sync setup
+```
+
+If a `gdrive` remote already exists, remove it first with `rclone config delete gdrive`.

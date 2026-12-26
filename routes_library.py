@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Body, HTTPException, Request
+from send2trash import send2trash
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -617,3 +618,68 @@ def stream_inbox_media(path: str, request: Request):
     if not media:
         raise HTTPException(status_code=404, detail="Not a media file.")
     return ui.range_streaming_response(request, target, media)
+
+
+# ---- clear cache -----------------------------------------------------------------------------------------------------
+# Things nobody uses any more: caches the app rebuilds, what was removed in the app (the trash), the inbox duplicates
+# left by the library migration and unfinished ".part" files. Songs, footage, exports and the inbox are never touched.
+# Everything goes to the system Trash, never deleted outright, so a mistake here can still be undone.
+
+def _cleanup_items() -> list[dict]:
+    data, lib = ui.data_dir(), ui.lib()
+    folders = [
+        ("previews", "Preview clips", data / "previews"),
+        ("proxies", "Editing proxies", data / "proxies"),
+        ("beats", "Beat caches", data / "beats"),
+        ("trash", "Trash (files removed in the app, kept until now)", data / "trash"),
+        ("duplicates", "Inbox duplicates", lib.inbox_dir / "_duplicates"),
+    ]
+    items = []
+    for key, label, folder in folders:
+        files = [p for p in folder.rglob("*") if p.is_file()] if folder.is_dir() else []
+        items.append({"key": key, "label": label, "files": len(files), "bytes": sum(p.stat().st_size for p in files),
+                      "folder": folder, "paths": [folder]})
+    parts = [p for base in (lib.songs_dir, lib.inbox_dir) if base.is_dir()
+             for p in base.rglob("*") if p.is_file() and ".part" in p.name]
+    items.append({"key": "partial", "label": "Unfinished downloads and renders (.part)", "files": len(parts),
+                  "bytes": sum(p.stat().st_size for p in parts), "folder": None, "paths": parts})
+    return items
+
+
+def _jobs_running() -> bool:
+    with ui.jobs_lock:
+        return any(j.status in ("queued", "running") for j in ui.jobs.values())
+
+
+@router.get("/api/cleanup")
+def cleanup_preview():
+    items = _cleanup_items()
+    return {"busy": _jobs_running(), "total_bytes": sum(i["bytes"] for i in items),
+            "items": [{k: i[k] for k in ("key", "label", "files", "bytes")} for i in items]}
+
+
+@router.post("/api/cleanup")
+def cleanup_run(payload: dict = Body(default={})):
+    """Move the chosen groups (default: all) to the system Trash. Refused while any job is running."""
+    if _jobs_running():
+        raise HTTPException(status_code=409, detail="A job is running; wait for it to finish before clearing.")
+    items = _cleanup_items()
+    keys = payload.get("keys")
+    if keys is not None and not set(keys) <= {i["key"] for i in items}:
+        raise HTTPException(status_code=400, detail="Unknown group.")
+    moved = removed = 0
+    for item in items:
+        if keys is not None and item["key"] not in keys:
+            continue
+        if item["folder"] is not None:
+            paths = list(item["folder"].iterdir()) if item["folder"].is_dir() else []
+        else:
+            paths = item["paths"]
+        for p in paths:
+            try:
+                send2trash(p)
+            except OSError as e:
+                raise HTTPException(status_code=500, detail=f"Could not move {p.name} to the Trash: {e}")
+        moved += item["bytes"]
+        removed += item["files"]
+    return {"moved_bytes": moved, "files": removed}

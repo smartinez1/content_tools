@@ -18,13 +18,13 @@
     </div>
     <nav class="tab-bar" role="tablist">
       <button class="tab-btn" data-tab="songs" role="tab">Songs</button>
-      <button class="tab-btn active" data-tab="studio" role="tab">Studio</button>
+      <button class="tab-btn active" data-tab="editor" role="tab">Edit</button>
       <button class="tab-btn" data-tab="look" role="tab">Look</button>
       <button class="tab-btn" data-tab="snippets" role="tab">Snippets</button>
       <button class="tab-btn" data-tab="stitch" role="tab">Stitch</button>
-      <button class="tab-btn" data-tab="edit" role="tab">Edit</button>
       <button class="tab-btn" data-tab="covers" role="tab">Covers</button>
     </nav>
+    <div class="tab-bar" id="editTypes" role="group" aria-label="Type of edit"></div>
     <div class="song-bar" id="studioSongBar">
       <div class="fmt-switch" id="formatSwitch" role="group" aria-label="Output format" hidden></div>
       <label for="songSelect">Song:</label>
@@ -63,7 +63,10 @@
       <div class="transport-controls">
         <span class="time-label">Frame</span>
         <span id="timeDisplay" class="time-readout">00:00 / 00:00</span>
-        <input type="range" id="timelineSlider" class="timeline-slider" min="0" max="100" step="0.05" value="0">
+        <div class="beat-track">
+          <canvas class="snip-beats" id="studioBeats"></canvas>
+          <input type="range" id="timelineSlider" class="timeline-slider" min="0" max="100" step="0.05" value="0">
+        </div>
       </div>
       </div>
       </div>
@@ -363,6 +366,7 @@
 
       <div class="snip-range-card">
         <div class="snip-strip" id="snipStrip" title="Click to seek">
+          <canvas class="snip-beats" id="snipBeats"></canvas>
           <div class="snip-strip-sel" id="snipStripSel" title="Drag to move, drag the edges to trim">
             <span class="snip-handle left" data-edge="start"></span>
             <span class="snip-handle right" data-edge="end"></span>
@@ -408,6 +412,12 @@
           <input type="range" id="snipTransDur" min="0.2" max="2" step="0.05" value="0.6">
         </div>
         <p class="fx-note">Combine as many as you like; they also play in reverse to bring in the end card.</p>
+      </div>
+
+      <div class="panel-section">
+        <div class="section-title"><span>Intro</span></div>
+        <div id="snipIntro"></div>
+        <button id="btnSnipIntro" class="btn-secondary" type="button">🎬 Preview intro</button>
       </div>
 
       <div class="panel-section">
@@ -479,6 +489,16 @@
           <div id="inboxUploads" class="songs-uploads"></div>
         </div>
         <div id="songsInbox" class="songs-list"></div>
+      </div>
+
+      <div class="lines-card" id="cleanCard">
+        <div class="lines-card-header"><h3>Clear cache</h3><span class="lines-meta" id="cleanMeta"></span></div>
+        <p class="fx-note songs-pad">Moves to the system Trash what nothing uses any more: preview clips, editing proxies, beat caches, the trash, inbox duplicates and unfinished .part files. Songs, footage and exports are never touched. Disk space is freed once you empty the Trash.</p>
+        <ul class="fx-note songs-pad" id="cleanList"></ul>
+        <div class="songs-new">
+          <button id="btnCleanRun" class="btn-secondary btn-danger" type="button">Clear cache</button>
+          <span class="fx-note" id="cleanMsg"></span>
+        </div>
       </div>
 
       <div class="lines-card" id="driveCard">
@@ -1028,11 +1048,13 @@
       <div class="panel-section">
         <div class="section-title"><span>Logo &amp; producer tag</span></div>
         <div class="edit-toggles edit-looks">
-          <label><input type="checkbox" id="editLogoIn" checked> Logo at the start</label>
           <label><input type="checkbox" id="editLogoOut" checked> Logo at the end</label>
           <label><input type="checkbox" id="editTag" checked> Producer tag</label>
         </div>
         <p class="fx-note" id="editBrandNote"></p>
+        <div class="control-group"><label>Intro</label></div>
+        <div id="editIntro"></div>
+        <button id="btnEditIntroPreview" class="btn-secondary" type="button">🎬 Preview intro</button>
         <div class="control-group">
           <button id="btnEditTagPlay" class="btn-tiny" type="button" hidden>▶ Hear the tag for this song</button>
         </div>
@@ -1080,12 +1102,15 @@
   <script src="/static/studio-lines.js"></script>
   <script src="/static/studio-overlay.js"></script>
   <script src="/static/rangestrip.js"></script>
+  <script src="/static/intro.js"></script>
+  <script src="/static/edit-types.js"></script>
   <script src="/static/snippets.js"></script>
   <script src="/static/stitch.js"></script>
   <script src="/static/edit.js"></script>
   <script src="/static/brand.js"></script>
   <script src="/static/songs.js"></script>
   <script src="/static/drive.js"></script>
+  <script src="/static/clean.js"></script>
   <script src="/static/songfx.js"></script>
   <script src="/static/covers.js"></script>
 </body>
